@@ -1489,9 +1489,10 @@ _BM_MAX_COLUMNS = 6
 
 
 def _bm_ocr_panel() -> html.Div:
-    """スクリーンショットからの読み取り。見出しの右に画像の選択ボタンを置き、
-    撮り方・サンプル画像は折りたたむ。複数枚をまとめて選べることはボタンと
-    常に見える補足（hint）で伝える。確認表（bm-ocr-preview）は読み取り後に出る。"""
+    """スクリーンショット・画面録画からの読み取り。見出しの右に画像・動画の選択
+    ボタンを置き、撮り方・サンプル画像は折りたたむ。複数枚をまとめて選べること・
+    動画も選べることはボタンと常に見える補足（hint）で伝える。確認表
+    （bm-ocr-preview）は読み取り後に出る。"""
     return panel(
         [
             html.Details(
@@ -1503,6 +1504,27 @@ def _bm_ocr_panel() -> html.Div:
                         "読み取らないため、前の画像と少し重なるようにスクロールして"
                         "撮ると読み漏れがありません。",
                         className="hint",
+                    ),
+                    html.P(
+                        "画面録画の動画も読み取れます。一覧の一番上から下まで"
+                        "スクロールしながら録画してください（速くスクロールした"
+                        "ところは読み飛ばすことがあります）。",
+                        className="hint",
+                    ),
+                    # 動画はブラウザ（<video>）が再生できる形式だけ読める
+                    # （assets/bond_ocr.js の _bondOcr_openVideo）
+                    html.P(
+                        [
+                            html.Strong("対応する動画の形式："),
+                            "お使いのブラウザで再生できる動画です。"
+                            "MP4（H.264）はほとんどのブラウザで、"
+                            "WebM（VP8・VP9）は Chrome・Edge・Firefox で読めます。"
+                            "HEVC（H.265）の動画は、Safari と、パソコン・スマホが"
+                            "対応している Chrome・Edge では読めますが、それ以外では"
+                            "読めないことがあります。読めないときは、録画の設定で"
+                            "H.264 を選ぶか、スクリーンショットをお使いください。",
+                        ],
+                        className="hint bm-ocr-formats",
                     ),
                     # 画像は折りたたみを開いたときだけ読み込む（style.css の
                     # .bm-ocr-help[open] .bm-ocr-example の背景画像）
@@ -1526,20 +1548,22 @@ def _bm_ocr_panel() -> html.Div:
             # だけで使い、サーバーのコールバックの State にはしないこと。
             dcc.Store(id="bm-ocr-crops"),
         ],
-        title="スクリーンショットから読み取り",
+        title="スクリーンショット・動画から読み取り",
         actions=[
             dcc.Upload(
                 id="bm-ocr-upload",
                 multiple=True,
-                accept="image/*",
-                children=html.Span("画像を選択（複数枚・ドロップ可）", className="btn"),
+                accept="image/*,video/*",
+                children=html.Span(
+                    "画像・動画を選択（複数可・ドロップ可）", className="btn"
+                ),
                 className="bm-ocr-upload",
             )
         ],
         hint="生徒リスト画面の画像から絆ランクを読み取ります。"
-        "スクロールしながら撮った複数枚をまとめて選べます"
+        "スクロールしながら撮った複数枚や、画面録画の動画（MP4・WebM など）も選べます"
         "（重なって写った生徒は1人分にまとめます）。"
-        "画像はこのブラウザ内で処理し、サーバーには送信しません。",
+        "画像・動画はこのブラウザ内で処理し、サーバーには送信しません。",
         className="bm-ocr-panel",
     )
 
