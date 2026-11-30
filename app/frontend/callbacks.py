@@ -3546,7 +3546,8 @@ def _bm_ocr_preview(result, bond_ranks, options: list[dict]):
     if video_unsupported:
         notes.append(
             f"このブラウザで再生できない形式の動画が {video_unsupported} 本ありました"
-            "（HEVC など）。別のブラウザで開くか、スクリーンショットをお使いください。"
+            "（HEVC など）。MP4（H.264）で録画し直すか、別のブラウザ・"
+            "スクリーンショットをお使いください。"
         )
     if video_failed:
         notes.append(
