@@ -1209,6 +1209,21 @@ input[type="number"] {
     border-top: 1px solid var(--c-border);
     background: rgba(255, 255, 255, 0.95);
 }
+/* 読み取り中の進み具合のバー（bond_ocr.js の _bondOcr_progressView） */
+.bm-ocr-progress {
+    max-width: 360px;
+    height: 8px;
+    margin-top: 6px;
+    overflow: hidden;
+    border-radius: 4px;
+    background: var(--c-divider);
+}
+.bm-ocr-progress-bar {
+    height: 100%;
+    border-radius: 4px;
+    background: var(--c-primary);
+    transition: width 0.3s ease;
+}
 /* 要確認の衣装の行に並べる、読み取ったカードの切り抜き（bond_ocr.js の crops） */
 .bm-ocr-crops {
     flex-basis: 100%;

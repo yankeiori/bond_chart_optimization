@@ -415,6 +415,14 @@ class TestBondRankOcrHelp:
         assert "/assets/ocr_example.webp" in str(help_)  # 原寸で開くリンク
         assert (assets / "ocr_example.webp").exists()
 
+    def test_upload_accepts_images_and_videos(self):
+        # 画面録画の動画も選べる（assets/bond_ocr.js の _bondOcr_readVideo）
+        layout = create_bond_ranks_layout()
+        (upload,) = _find_by_id(layout, "bm-ocr-upload")
+        assert upload.accept == "image/*,video/*"
+        assert upload.multiple
+        assert "動画" in str(upload.children)
+
 
 class TestBondRankSort:
     def test_sort_controls(self):

@@ -883,8 +883,9 @@ function _bondOcr_decide(m, artUncertain, nd) {
 /**
  * スクリーンショット 1 枚を読む。refs は生徒画像 [{id, label, feature}]、
  * names は名前 [{id, label, hasIcon, rendered}]（空なら名前は使わない）。
- * Returns {cards: [{costume_id, label, rank, uncertain, name?, rect: 立ち絵の矩形}],
- * partial: はみ出して読まなかったカード数}。
+ * Returns {cards: [{costume_id, label, rank, uncertain, name?, named?, rect: 立ち絵の矩形}],
+ * partial: はみ出して読まなかったカード数}。name は名前が衣装と食い違ったときの最も近い名前、
+ * named は名前まで読めて衣装と合ったカード（ランク帯も名前も画面に収まっている）。
  */
 function _bondOcr_readImage(img, refs, names) {
     var found = _bondOcr_findHearts(img), cards = [], partial = 0, cache = {};
@@ -906,9 +907,335 @@ function _bondOcr_readImage(img, refs, names) {
             rect: rect,
         };
         if (pick.name) card.name = pick.name;
+        else if (name) card.named = true;  // 名前まで写っていて衣装と合う
         cards.push(card);
     });
     return { cards: cards, partial: partial };
+}
+
+/* ------------------------------------------------------------------ */
+/*  画面録画（動画）                                                    */
+/* ------------------------------------------------------------------ */
+
+// 最初に読むコマの間隔（秒）。
+var _bondOcr_VIDEO_STEP = 0.5;
+// 読み漏れを埋めるとき、間隔がこれ未満になるまでは間のコマを読み足す（秒）。
+var _bondOcr_VIDEO_MIN_DT = 1 / 30;
+// 1 本の動画で読むコマ数の上限（これを超えたら読み足さない）。
+var _bondOcr_VIDEO_MAX_FRAMES = 600;
+
+/**
+ * 動画のコマを選びながら、頭から順に読む。readAt(t) は時刻 t (秒) のコマを読み、
+ * _bondOcr_readImage と同じ {cards} を返す。
+ * VIDEO_STEP ごとに読み、そのたびに直前の区間を確かめる。名前まで写ったカード
+ * (named) は全体が画面に収まっているので、隣り合うコマが named の衣装を 1 つでも
+ * 共有していれば、その間のスクロール量は「カードの全体が写る範囲」以内で、間の
+ * カードはどちらかのコマで全体が写っている。共有していなければ間のコマを読み足し、
+ * 間隔を VIDEO_MIN_DT まで詰めても共有しない箇所（スクロールが速すぎる）は gaps に
+ * 数える。onProgress(読んだコマ数, 読み終えた割合 0〜1) はコマを読むたびに呼ぶ
+ * （割合は確かめ終えた時刻 / 動画の長さで、減らない）。
+ * Returns {frames: 時刻順の [{t, cards}], gaps}。
+ */
+async function _bondOcr_scanVideo(duration, readAt, onProgress) {
+    var frames = [], seen = {}, gaps = 0, done = 0;
+    var add = async function (t) {
+        var key = t.toFixed(4);
+        if (seen[key]) return;
+        seen[key] = true;
+        var res = await readAt(t);
+        var ids = {};
+        res.cards.forEach(function (c) { if (c.named) ids[c.costume_id] = true; });
+        frames.push({ t: t, cards: res.cards, ids: ids, named: Object.keys(ids).length > 0 });
+        frames.sort(function (a, b) { return a.t - b.t; });
+        if (onProgress) onProgress(frames.length, done);
+    };
+    // from 以降の、named の衣装を共有しない隣り合うコマの間を読み足す
+    var fill = async function (from) {
+        for (;;) {
+            var todo = [], unresolved = 0, prev = -1;
+            frames.forEach(function (f, i) {
+                if (f.t < from || !f.named) return;
+                var shared = prev >= 0 && Object.keys(f.ids).some(function (id) { return frames[prev].ids[id]; });
+                if (prev >= 0 && !shared) {
+                    // prev〜i の間で、読んだコマの間隔が最も広いところを読み足す
+                    var at = prev;
+                    for (var j = prev + 1; j < i; j++) {
+                        if (frames[j + 1].t - frames[j].t > frames[at + 1].t - frames[at].t) at = j;
+                    }
+                    if (frames[at + 1].t - frames[at].t >= _bondOcr_VIDEO_MIN_DT) {
+                        todo.push((frames[at].t + frames[at + 1].t) / 2);
+                    } else {
+                        unresolved++;
+                    }
+                }
+                prev = i;
+            });
+            if (!todo.length) {
+                gaps += unresolved;
+                return;
+            }
+            if (frames.length + todo.length > _bondOcr_VIDEO_MAX_FRAMES) {
+                gaps += unresolved + todo.length;
+                return;
+            }
+            for (var k = 0; k < todo.length; k++) await add(todo[k]);
+        }
+    };
+    var times = [];
+    for (var t = 0; t < duration; t += _bondOcr_VIDEO_STEP) times.push(t);
+    // 最後のコマ（一覧の最後まで送って止めたところ）
+    var end = Math.max(0, duration - 0.05);
+    if (end - times[times.length - 1] >= _bondOcr_VIDEO_MIN_DT) times.push(end);
+    var from = 0;
+    for (var k = 0; k < times.length; k++) {
+        await add(times[k]);
+        await fill(from);
+        // 次は、ここまでで最後に named の衣装が写ったコマからの区間を確かめる
+        for (var i = frames.length - 1; i >= 0; i--) {
+            if (frames[i].named) {
+                from = frames[i].t;
+                break;
+            }
+        }
+        done = k === times.length - 1 ? 1 : times[k] / duration;
+    }
+    if (onProgress) onProgress(frames.length, 1);
+    return {
+        frames: frames.map(function (f) { return { t: f.t, cards: f.cards }; }),
+        gaps: gaps,
+    };
+}
+
+// コマ間で同じカードとみなす位置のずれ（立ち絵の幅・高さ比）。
+var _bondOcr_TRACK_TOL = 0.1;
+
+/**
+ * 隣り合うコマ a → b のスクロール量（立ち絵の上端の y の差）。両方のコマで
+ * 名前まで写った衣装の位置の差の中央値。共通の衣装が無ければ null。
+ */
+function _bondOcr_videoShift(a, b) {
+    var pos = {}, diffs = [];
+    a.cards.forEach(function (c) { if (c.named) pos[c.costume_id] = c.rect; });
+    b.cards.forEach(function (c) {
+        var r = c.named && pos[c.costume_id];
+        if (r && Math.abs(r.left - c.rect.left) <= _bondOcr_TRACK_TOL * r.width) {
+            diffs.push(c.rect.top - r.top);
+        }
+    });
+    if (!diffs.length) return null;
+    diffs.sort(function (x, y) { return x - y; });
+    return diffs[Math.floor(diffs.length / 2)];
+}
+
+/**
+ * 各コマのカードを、隣のコマの同じカード（同じ列で、スクロール量だけ動いた位置）と
+ * つなぎ、カードごとの読み取りの列にする。Returns [[card, ...], ...]。
+ */
+function _bondOcr_videoTracks(frames) {
+    var tracks = [], prev = null;
+    frames.forEach(function (f) {
+        var shift = prev && _bondOcr_videoShift(prev.frame, f);
+        var cur = f.cards.map(function (c) {
+            var track = null;
+            if (shift !== null && prev) {
+                prev.items.forEach(function (p) {
+                    if (Math.abs(p.card.rect.left - c.rect.left) <= _bondOcr_TRACK_TOL * c.rect.width
+                        && Math.abs(p.card.rect.top + shift - c.rect.top) <= _bondOcr_TRACK_TOL * c.rect.height) {
+                        track = p.track;
+                    }
+                });
+            }
+            if (!track) {
+                track = [];
+                tracks.push(track);
+            }
+            track.push(c);
+            return { card: c, track: track };
+        });
+        prev = { frame: f, items: cur };
+    });
+    return tracks;
+}
+
+/**
+ * 動画の各コマの読み取りをカードごと・衣装ごとにまとめ、サーバーへ送るカードにする
+ * （merge_ocr_cards が衣装ごとに 1 つにまとめる）。スクロールの途中のコマでは
+ * 一覧の端で切れたカードを読み誤る（上端: 立ち絵が隠れて別の衣装と取り違える。
+ * 名前が似ていると名前でも見分けられない。下端: 数字が欠ける）ので、
+ * カードごと (_bondOcr_videoTracks) に確かな読み取りだけを使う。
+ *   1. 名前まで写って衣装と合った読み取り (named) があれば、そのうち最も下に
+ *      写ったもの（名前まで写るので下端は切れておらず、下ほど立ち絵の上も切れて
+ *      いない）の衣装とし、その衣装の named の読み取りを使う
+ *   2. 無ければ、名前が食い違った読み取りが名前の読めなかった読み取りより多い
+ *      カード（候補に無い衣装の取り違え）は、2 コマ以上で食い違い、食い違った名前の
+ *      衣装が動画の中で named で読めていない（一覧の端で切れたカードの取り違え
+ *      ではない）ときだけ、食い違った読み取りを使う
+ *   3. それ以外（一覧の下端のフェードで名前が消える最後の行など）は、上下の
+ *      位置の真ん中の半分の読み取り（一覧の上端・下端で切れていない）で最も
+ *      多い衣装とし、その読み取りを使う
+ * 衣装ごとに、確実に読めた値があれば要確認の値は使わない。同じ値は 1 枚にまとめ、
+ * 多く読めた値から並べる（merge_ocr_cards は確実な値の先頭を使い、値が
+ * 食い違えば要確認にする）。
+ * Returns [{costume_id, label, rank, uncertain, name?, key}]。key は値ごとの印
+ * （切り抜きを値ごとに 1 枚見せる。_bondOcr_videoKey）。
+ */
+function _bondOcr_mergeVideo(frames) {
+    var namedLabels = {}, byId = {}, order = [];
+    frames.forEach(function (f) {
+        f.cards.forEach(function (c) { if (c.named) namedLabels[c.label] = true; });
+    });
+    _bondOcr_videoTracks(frames).forEach(function (track) {
+        var pool = track.filter(function (c) { return c.named; });
+        var mismatch = track.filter(function (c) { return c.name; });
+        if (pool.length) {
+            var best = pool.reduce(function (a, b) { return b.rect.top > a.rect.top ? b : a; });
+            pool = pool.filter(function (c) { return c.costume_id === best.costume_id; });
+        } else if (2 * mismatch.length > track.length) {
+            pool = mismatch.filter(function (c) { return !namedLabels[c.name]; });
+            if (pool.length < 2) return;
+        } else {
+            var sorted = track.filter(function (c) { return !c.name; })
+                .sort(function (a, b) { return a.rect.top - b.rect.top; });
+            var middle = sorted.slice(Math.floor(sorted.length / 4), Math.ceil(sorted.length * 3 / 4));
+            var count = {}, top = null;
+            middle.forEach(function (c) {
+                count[c.costume_id] = (count[c.costume_id] || 0) + 1;
+                if (top === null || count[c.costume_id] > count[top]) top = c.costume_id;
+            });
+            pool = middle.filter(function (c) { return c.costume_id === top; });
+        }
+        pool.forEach(function (c) {
+            if (!byId[c.costume_id]) {
+                byId[c.costume_id] = [];
+                order.push(c.costume_id);
+            }
+            byId[c.costume_id].push(c);
+        });
+    });
+    var cards = [];
+    order.forEach(function (id) {
+        var pool = byId[id];
+        var certain = pool.filter(function (c) { return !c.uncertain; });
+        var groups = {}, keys = [];
+        (certain.length ? certain : pool).forEach(function (c) {
+            var key = _bondOcr_videoKey(c);
+            if (!groups[key]) {
+                groups[key] = { card: c, n: 0 };
+                keys.push(key);
+            }
+            groups[key].n++;
+        });
+        keys.sort(function (a, b) { return groups[b].n - groups[a].n; });
+        keys.forEach(function (key) {
+            var c = groups[key].card;
+            var card = { costume_id: c.costume_id, label: c.label, rank: c.rank, uncertain: c.uncertain, key: key };
+            if (c.name) card.name = c.name;
+            cards.push(card);
+        });
+    });
+    return cards;
+}
+
+/** 動画のカードの値ごとの印（衣装・絆ランク・要確認・食い違った名前）。 */
+function _bondOcr_videoKey(c) {
+    return [c.costume_id, c.rank, c.uncertain ? 1 : 0, c.name || ""].join("|");
+}
+
+/* ------------------------------------------------------------------ */
+/*  進み具合と残り時間の見込み                                          */
+/* ------------------------------------------------------------------ */
+
+// 動画で読み足すコマ数の見込み（読み始めの残り時間の予想に使う。VIDEO_STEP ごとに
+// 読むコマに加えて読む。一覧をひと通りスクロールした見本の画面録画では、20.5 秒で
+// 50 コマ、3 倍速で 64 コマ、半分の速さで 20 コマ）。
+var _bondOcr_VIDEO_EXTRA_READS = 45;
+// 動画をこの割合まで読むあいだは、見込みとその動画の実際のペースを混ぜる。
+var _bondOcr_PACE_WARMUP = 0.2;
+// 実際のペースは、動画の長さのこの割合（少なくとも PACE_MIN_SEC 秒）の直近の区間で測る
+// （止まっている所は読み足しが無く速いので、全体の平均では先を少なく見積もる）。
+var _bondOcr_PACE_SPAN = 0.25;
+var _bondOcr_PACE_MIN_SEC = 2;
+
+/**
+ * 残りに読むコマ数の見込み。jobs は読む順の [{video, finished?, duration?, reads?, done?,
+ * history?}]（画像は 1 コマ。動画の reads はその動画で読んだコマ数、done は読み終えた
+ * 割合、history は読み進めた記録 [[done, reads], ...]）。動画のコマ数は
+ * 長さ / VIDEO_STEP + VIDEO_EXTRA_READS から始め、読み進めたら直近の区間の
+ * 実際のペース（1 秒あたりのコマ数）に寄せる（スクロールの速さでコマ数が変わる）。
+ */
+function _bondOcr_remainingReads(jobs) {
+    return jobs.reduce(function (sum, j) {
+        if (j.finished) return sum;
+        if (!j.video) return sum + 1;
+        var reads = j.reads || 0, done = j.done || 0;
+        var pace = 1 / _bondOcr_VIDEO_STEP + _bondOcr_VIDEO_EXTRA_READS / j.duration;
+        var history = j.history || [];
+        if (done > 0 && history.length) {
+            var span = Math.max(_bondOcr_PACE_SPAN, _bondOcr_PACE_MIN_SEC / j.duration);
+            var since = history[0];
+            for (var i = history.length - 1; i >= 0; i--) {
+                if (history[i][0] <= done - span) {
+                    since = history[i];
+                    break;
+                }
+            }
+            if (done > since[0]) {
+                var w = Math.min(1, done / _bondOcr_PACE_WARMUP);
+                var recent = (reads - since[1]) / ((done - since[0]) * j.duration);
+                pace = w * recent + (1 - w) * pace;
+            }
+        }
+        return sum + pace * j.duration * (1 - done);
+    }, 0);
+}
+
+/**
+ * 進み具合。reads はここまでに読んだコマ数、elapsed は読み始めてからの時間 (ms)。
+ * Returns {fraction: 0〜1, seconds: 残り時間の見込み (秒)。読み始めは null}。
+ */
+function _bondOcr_progressInfo(jobs, reads, elapsed) {
+    var remaining = _bondOcr_remainingReads(jobs);
+    return {
+        fraction: reads + remaining > 0 ? reads / (reads + remaining) : 0,
+        seconds: reads >= 3 && elapsed >= 1500 ? elapsed / reads * remaining / 1000 : null,
+    };
+}
+
+/** 残り時間の表示（細かく変わらないよう 5 秒・10 秒単位に丸める）。 */
+function _bondOcr_formatEta(seconds) {
+    if (seconds === null || !isFinite(seconds)) return "残り時間を計算中";
+    if (seconds < 10) return "まもなく完了";
+    var s5 = Math.ceil(seconds / 5) * 5;
+    if (s5 < 60) return "残り約 " + s5 + " 秒";
+    var m = Math.floor(seconds / 60), s = Math.round((seconds - m * 60) / 10) * 10;
+    if (s === 60) {
+        m++;
+        s = 0;
+    }
+    return "残り約 " + m + " 分" + (s ? " " + s + " 秒" : "");
+}
+
+/**
+ * 読み取り中の表示（bm-ocr-status の children。Dash の部品の JSON）。
+ * text の下に進み具合のバー（fraction: 0〜1）を出す。
+ */
+function _bondOcr_progressView(text, fraction) {
+    var pct = isFinite(fraction) ? Math.round(Math.max(0, Math.min(1, fraction)) * 100) : 0;
+    var div = function (props) {
+        return { type: "Div", namespace: "dash_html_components", props: props };
+    };
+    return [
+        { type: "Span", namespace: "dash_html_components", props: { children: text } },
+        div({
+            className: "bm-ocr-progress",
+            role: "progressbar",
+            "aria-valuemin": 0,
+            "aria-valuemax": 100,
+            "aria-valuenow": pct,
+            "aria-label": "読み取りの進み具合",
+            children: div({ className: "bm-ocr-progress-bar", style: { width: pct + "%" } }),
+        }),
+    ];
 }
 
 /* ------------------------------------------------------------------ */
@@ -1002,6 +1329,146 @@ function _bondOcr_loadRefs(refs) {
     return _bondOcr_refsPromise;
 }
 
+// 動画のコマはこの大きさ（長い辺, px）まで縮めて読む（4K の画面録画も速く読める。
+// 見本の 1600x900 のスクリーンショットでも読み誤りは無い）。
+var _bondOcr_VIDEO_MAX_SIDE = 1920;
+// 動画の読み込み・コマの移動を待つ上限 (ms)。
+var _bondOcr_VIDEO_TIMEOUT = 20000;
+
+/** 再生できない動画（形式に対応していないブラウザ）の印を付けたエラー。 */
+function _bondOcr_unsupported() {
+    var e = new Error("unsupported video");
+    e.unsupported = true;
+    return e;
+}
+
+/** target の event を待つ（ms を過ぎたら reject）。 */
+function _bondOcr_once(target, event, ms) {
+    return new Promise(function (resolve, reject) {
+        var timer = setTimeout(function () { finish(); reject(new Error("timeout: " + event)); }, ms);
+        var onError = function () { finish(); reject(_bondOcr_unsupported()); };
+        var onEvent = function () { finish(); resolve(); };
+        function finish() {
+            clearTimeout(timer);
+            target.removeEventListener(event, onEvent);
+            target.removeEventListener("error", onError);
+        }
+        target.addEventListener(event, onEvent);
+        target.addEventListener("error", onError);
+    });
+}
+
+/** 動画を時刻 t (秒) のコマへ移す。 */
+async function _bondOcr_seek(v, t) {
+    if (Math.abs(v.currentTime - t) < 1e-6) return;
+    var seeked = _bondOcr_once(v, "seeked", _bondOcr_VIDEO_TIMEOUT);
+    v.currentTime = t;
+    await seeked;
+}
+
+/** 動画を開く。映像を読めない（音声だけ読める）形式も unsupported にする。 */
+async function _bondOcr_openVideo(src) {
+    var v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    var loaded = _bondOcr_once(v, "loadeddata", _bondOcr_VIDEO_TIMEOUT);
+    v.src = src;
+    await loaded;
+    if (!v.videoWidth || !v.videoHeight) throw _bondOcr_unsupported();
+    if (!isFinite(v.duration)) {
+        // 長さが入っていない動画（MediaRecorder の WebM など）は末尾へ送ると分かる
+        await _bondOcr_seek(v, 1e9);
+    }
+    if (!isFinite(v.duration) || v.duration <= 0) throw _bondOcr_unsupported();
+    return v;
+}
+
+/** 開いた動画を手放す（デコーダーを空ける）。 */
+function _bondOcr_closeVideo(v) {
+    v.removeAttribute("src");
+    v.load();
+}
+
+/** 動画の長さ (秒)。読み取りの前に、残り時間の見込みのために調べる。 */
+async function _bondOcr_videoDuration(src) {
+    var v = await _bondOcr_openVideo(src);
+    var duration = v.duration;  // 閉じると NaN になる
+    _bondOcr_closeVideo(v);
+    return duration;
+}
+
+/**
+ * 画面録画の動画を読む（_bondOcr_scanVideo でコマを選び、_bondOcr_mergeVideo で
+ * まとめる）。onProgress(読んだコマ数, 読み終えた割合) は進み具合の表示用。
+ * Returns {cards, crops: {key: 切り抜きの data URL}, gaps}（cards は _bondOcr_mergeVideo）。
+ * 切り抜きは値 (key) ごとに、カード全体が最もよく写ったコマのもの（名前が読めた
+ * カードは最も下、読めなかったカードは最も上。_bondOcr_mergeVideo と同じ考え方）。
+ */
+async function _bondOcr_readVideo(src, refData, onProgress) {
+    var v = await _bondOcr_openVideo(src);
+    var scale = Math.min(1, _bondOcr_VIDEO_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.round(v.videoWidth * scale);
+    canvas.height = Math.round(v.videoHeight * scale);
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var crops = {};
+    var readAt = async function (t) {
+        await _bondOcr_seek(v, t);
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        var res = _bondOcr_readImage(ctx.getImageData(0, 0, canvas.width, canvas.height),
+            refData.icons, refData.names);
+        res.cards.forEach(function (c) {
+            var key = _bondOcr_videoKey(c);
+            var score = c.named || c.name ? c.rect.top : -c.rect.top;
+            if (!crops[key] || score > crops[key].score + _bondOcr_TRACK_TOL * c.rect.height) {
+                crops[key] = { score: score, src: _bondOcr_cropCard(canvas, c.rect) };
+            }
+        });
+        return res;
+    };
+    try {
+        var scan = await _bondOcr_scanVideo(v.duration, readAt, onProgress);
+        var cards = _bondOcr_mergeVideo(scan.frames), used = {};
+        cards.forEach(function (c) { if (crops[c.key]) used[c.key] = crops[c.key].src; });
+        return { cards: cards, crops: used, gaps: scan.gaps };
+    } finally {
+        _bondOcr_closeVideo(v);
+    }
+}
+
+/**
+ * 読み取りの進み具合を bm-ocr-status に出す（バーと残り時間の見込み）。jobs は読む順の
+ * [{video, duration?}]（_bondOcr_remainingReads の形。読みながら書き足す）。
+ * Returns {image(i, n): 画像を読み終えた, video(job, i, n, reads, done): 動画のコマを読んだ}
+ * （i, n は何枚目・何本目 / 全部の数）。残り時間は表示が跳ねないようならす。
+ */
+function _bondOcr_progressReporter(jobs, show) {
+    var start = Date.now(), last = start, reads = 0, eta = null;
+    var update = function (text) {
+        var now = Date.now(), info = _bondOcr_progressInfo(jobs, reads, now - start);
+        if (info.seconds !== null && isFinite(info.seconds)) {
+            eta = eta === null ? info.seconds
+                : 0.7 * Math.max(0, eta - (now - last) / 1000) + 0.3 * info.seconds;
+        }
+        last = now;
+        show(text + "（" + _bondOcr_formatEta(eta) + "）", info.fraction);
+    };
+    return {
+        image: function (i, n) {
+            reads++;
+            update("画像を読み取り中... " + i + " / " + n + " 枚");
+        },
+        video: function (job, i, n, videoReads, done) {
+            reads += videoReads - (job.reads || 0);
+            job.reads = videoReads;
+            if (done !== job.done) (job.history = job.history || [[0, 0]]).push([done, videoReads]);
+            job.done = done;
+            update("動画を読み取り中..." + (n > 1 ? " " + i + " / " + n + " 本" : ""));
+        },
+    };
+}
+
 /* ------------------------------------------------------------------ */
 /*  Dash clientside_callback 登録                                      */
 /* ------------------------------------------------------------------ */
@@ -1009,9 +1476,12 @@ function _bondOcr_loadRefs(refs) {
 window.dash_clientside = window.dash_clientside || {};
 window.dash_clientside.bond_ocr = {
     /**
-     * dcc.Upload の contents（data URL のリスト）を読み、bm-ocr-result に
-     * {cards, images, failed, partial, error?} を返す。読み終えたら contents を
-     * 空にする（同じ画像を選び直しても読み直せるように）。
+     * dcc.Upload の contents（data URL のリスト。画像と画面録画の動画）を読み、
+     * bm-ocr-result に {cards, images, failed, partial, videos, video_unsupported,
+     * video_failed, gaps, error?} を返す（failed・partial は画像、video_* は動画の本数、
+     * gaps は動画で読み飛ばした可能性のある箇所の数）。読み終えたら contents を
+     * 空にする（同じ画像を選び直しても読み直せるように）。読み取り中は bm-ocr-status に
+     * 進み具合のバーと残り時間の見込みを出す（結果は bm_ocr_preview が書き換える）。
      *
      * カードの切り抜きは bm-ocr-crops に {衣装ID: {ok: [data URL, ...], mismatch: [...]}}
      * （mismatch は名前が衣装と食い違ったカード）で入れる。bm-ocr-result は
@@ -1020,30 +1490,85 @@ window.dash_clientside.bond_ocr = {
     read: async function (contents, refs) {
         var dc = window.dash_clientside;
         if (!contents || !contents.length) return dc.no_update;
-        dc.set_props("bm-ocr-status", { children: "読み取り中..." });
-        var result = { cards: [], images: contents.length, failed: 0, partial: 0 };
-        var crops = {};
+        var show = function (text, fraction) {
+            dc.set_props("bm-ocr-status", { children: _bondOcr_progressView(text, fraction) });
+        };
+        show("読み取りの準備中...", 0);
+        var result = {
+            cards: [], images: 0, failed: 0, partial: 0,
+            videos: 0, video_unsupported: 0, video_failed: 0, gaps: 0,
+        };
+        var crops = {}, urls = [];
+        var addCrop = function (c, src) {
+            var cc = crops[c.costume_id] = crops[c.costume_id] || { ok: [], mismatch: [] };
+            cc[c.name ? "mismatch" : "ok"].push(src);
+        };
         try {
             var refData = await _bondOcr_loadRefs(refs || []);
+            // 読む順の一覧。動画は先に開いて長さを調べる（残り時間の見込みに使う。
+            // 再生できない形式もここで分かる）
+            var jobs = [];
             for (var i = 0; i < contents.length; i++) {
+                if (!/^data:video\//.test(contents[i])) {
+                    result.images++;
+                    jobs.push({ video: false, src: contents[i] });
+                    continue;
+                }
+                result.videos++;
                 try {
-                    var im = await _bondOcr_loadImage(contents[i]);
+                    var url = URL.createObjectURL(await (await fetch(contents[i])).blob());
+                    urls.push(url);
+                    jobs.push({ video: true, src: url, duration: await _bondOcr_videoDuration(url) });
+                } catch (e) {
+                    result[e.unsupported ? "video_unsupported" : "video_failed"]++;
+                }
+            }
+            var nVideos = jobs.filter(function (j) { return j.video; }).length;
+            var nImages = jobs.length - nVideos, iImage = 0, iVideo = 0;
+            var progress = _bondOcr_progressReporter(jobs, show);
+            for (var k = 0; k < jobs.length; k++) {
+                var job = jobs[k];
+                if (job.video) {
+                    iVideo++;
+                    try {
+                        var vr = await _bondOcr_readVideo(job.src, refData, function (reads, done) {
+                            progress.video(job, iVideo, nVideos, reads, done);
+                        });
+                        if (!vr.cards.length) result.video_failed++;
+                        result.gaps += vr.gaps;
+                        vr.cards.forEach(function (c) {
+                            if (vr.crops[c.key]) addCrop(c, vr.crops[c.key]);
+                            delete c.key;
+                        });
+                        result.cards = result.cards.concat(vr.cards);
+                    } catch (e) {
+                        result[e.unsupported ? "video_unsupported" : "video_failed"]++;
+                    }
+                    job.finished = true;
+                    continue;
+                }
+                iImage++;
+                try {
+                    var im = await _bondOcr_loadImage(job.src);
                     var res = _bondOcr_readImage(_bondOcr_imageData(im), refData.icons, refData.names);
                     if (!res.cards.length) result.failed++;
                     result.partial += res.partial;
                     res.cards.forEach(function (c) {
-                        var cc = crops[c.costume_id] = crops[c.costume_id] || { ok: [], mismatch: [] };
-                        cc[c.name ? "mismatch" : "ok"].push(_bondOcr_cropCard(im, c.rect));
+                        addCrop(c, _bondOcr_cropCard(im, c.rect));
                         delete c.rect;
+                        delete c.named;
                     });
                     result.cards = result.cards.concat(res.cards);
                 } catch (e) {
                     result.failed++;
                 }
+                job.finished = true;
+                progress.image(iImage, nImages);
             }
         } catch (e) {
             result.error = true;
         } finally {
+            urls.forEach(function (u) { URL.revokeObjectURL(u); });
             dc.set_props("bm-ocr-upload", { contents: null });
         }
         dc.set_props("bm-ocr-crops", { data: crops });
@@ -1080,6 +1605,13 @@ if (typeof module !== "undefined") {
         readName: _bondOcr_readName,
         nameDistances: _bondOcr_nameDistances,
         decide: _bondOcr_decide,
+        scanVideo: _bondOcr_scanVideo,
+        mergeVideo: _bondOcr_mergeVideo,
+        videoTracks: _bondOcr_videoTracks,
+        remainingReads: _bondOcr_remainingReads,
+        progressInfo: _bondOcr_progressInfo,
+        formatEta: _bondOcr_formatEta,
+        progressView: _bondOcr_progressView,
         DIGITS: _bondOcr_DIGITS,
     };
 }
