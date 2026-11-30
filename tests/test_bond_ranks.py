@@ -371,6 +371,36 @@ class TestBmOcrPreview:
         assert status.style == {"color": "red"}
         assert preview == []
 
+    def test_video_notes(self):
+        # 動画（assets/bond_ocr.js の _bondOcr_readVideo）の本数・読み飛ばしの箇所を伝える
+        result = {
+            "cards": [{"costume_id": 1, "rank": 40, "uncertain": False}],
+            "videos": 3,
+            "video_unsupported": 1,
+            "video_failed": 1,
+            "gaps": 2,
+        }
+        status, _ = _bm_ocr_preview(result, None, self.OPTIONS)
+        notes = [c for c in status.children if isinstance(c, str)]
+        assert any("再生できない形式の動画が 1 本" in c for c in notes)
+        assert any("カードが見つからなかった動画が 1 本" in c for c in notes)
+        assert any("読み飛ばした可能性のある箇所が動画に 2 か所" in c for c in notes)
+        status, _ = _bm_ocr_preview(
+            {"cards": [{"costume_id": 1, "rank": 40, "uncertain": False}], "videos": 1},
+            None,
+            self.OPTIONS,
+        )
+        assert not any("動画" in c for c in status.children if isinstance(c, str))
+
+    def test_only_unsupported_video(self):
+        status, preview = _bm_ocr_preview(
+            {"cards": [], "videos": 1, "video_unsupported": 1}, None, self.OPTIONS
+        )
+        assert status.style == {"color": "red"}
+        assert "絆ランクを読み取れませんでした。" in status.children
+        assert any("再生できない形式" in c for c in status.children)
+        assert preview == []
+
     def test_error_and_invalid(self):
         status, _ = _bm_ocr_preview({"error": True}, None, self.OPTIONS)
         assert "失敗" in status.children

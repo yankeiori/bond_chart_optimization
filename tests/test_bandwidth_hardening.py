@@ -148,20 +148,25 @@ def test_ocr_preview_ignores_non_integer_counts():
         "cards": [{"costume_id": 1, "rank": 5, "uncertain": False}],
         "failed": "あ" * 10_000,
         "partial": [0] * 10_000,
+        "video_unsupported": "い" * 10_000,
+        "gaps": [1] * 10_000,
     }
     status, _ = _bm_ocr_preview(result, None, options)
     text = json.dumps(status.to_plotly_json(), ensure_ascii=False, default=str)
     assert "あああ" not in text
     assert "[0, 0" not in text
+    assert "いいい" not in text
+    assert "[1, 1" not in text
 
 
 def test_ocr_preview_caps_counts():
     options = [{"value": 1, "label": "アル"}]
-    result = {"cards": [], "failed": 10**12, "partial": -5}
+    result = {"cards": [], "failed": 10**12, "partial": -5, "gaps": -7}
     status, _ = _bm_ocr_preview(result, None, options)
     text = json.dumps(status.to_plotly_json(), ensure_ascii=False, default=str)
     assert "100000" in text
     assert "-5" not in text
+    assert "-7" not in text
 
 
 def test_merge_ocr_cards_caps_names_and_cards():

@@ -3526,7 +3526,7 @@ def _bm_ocr_preview(result, bond_ranks, options: list[dict]):
         raise PreventUpdate
     if result.get("error"):
         return (
-            html.Span("画像の読み取りに失敗しました。", style={"color": "red"}),
+            html.Span("読み取りに失敗しました。", style={"color": "red"}),
             [],
         )
     labels = {o["value"]: o["label"] for o in options}
@@ -3536,10 +3536,28 @@ def _bm_ocr_preview(result, bond_ranks, options: list[dict]):
     notes = []
     failed = _ocr_count(result.get("failed"))
     partial = _ocr_count(result.get("partial"))
+    video_unsupported = _ocr_count(result.get("video_unsupported"))
+    video_failed = _ocr_count(result.get("video_failed"))
+    gaps = _ocr_count(result.get("gaps"))
     if failed:
         notes.append(f"生徒のカードが見つからなかった画像が {failed} 枚あります。")
     if partial:
         notes.append(f"画面の端で切れていたカード {partial} 枚は読み取っていません。")
+    if video_unsupported:
+        notes.append(
+            f"このブラウザで再生できない形式の動画が {video_unsupported} 本ありました"
+            "（HEVC など）。MP4（H.264）で録画し直すか、別のブラウザ・"
+            "スクリーンショットをお使いください。"
+        )
+    if video_failed:
+        notes.append(
+            f"生徒のカードが見つからなかった動画が {video_failed} 本あります。"
+        )
+    if gaps:
+        notes.append(
+            f"スクロールが速く、読み飛ばした可能性のある箇所が動画に {gaps} か所あります"
+            "（ゆっくりスクロールして撮り直すと確実です）。"
+        )
     if not entries:
         return (
             html.Span(
@@ -3682,7 +3700,7 @@ _OCR_COUNT_MAX = 100_000
 
 
 def _ocr_count(value) -> int:
-    """読み取り結果の枚数（failed・partial）。整数でなければ 0、上限で切る。"""
+    """読み取り結果の枚数（failed・partial・video_*・gaps）。整数でなければ 0、上限で切る。"""
     if isinstance(value, bool) or not isinstance(value, int):
         return 0
     return max(0, min(value, _OCR_COUNT_MAX))
