@@ -262,7 +262,7 @@ def test_compare_skip_low_is_off_by_default():
     assert all(g["used"] for r in rows for g in r["gifts"])
 
 
-def test_compare_skip_low_normal_uses_only_super_and_above():
+def test_compare_skip_low_normal_skips_only_plain():
     members = [
         {
             "label": "A",
@@ -276,15 +276,16 @@ def test_compare_skip_low_normal_uses_only_super_and_above():
     ]
     rows = _by_node(compare_second_nodes(_GIFTS, members, skip_low={"normal"}))
     tulip = {g["name"]: g for g in rows["チューリップ"]["gifts"]}
-    # 特大 80・大 60 は使い、中 (40)・好み無し (20) は使わない（0）
-    assert rows["チューリップ"]["ev"] == pytest.approx((80 + 60) / 6)
+    # 特大 80・大 60・中 40 は使い、小（好み無し 20）は使わない（0）
+    assert rows["チューリップ"]["ev"] == pytest.approx((80 + 60 + 40) / 6)
     assert tulip["百科事典"]["used"] and tulip["百科事典"]["value"] == 80
     assert tulip["古典の詩集"]["used"] and tulip["古典の詩集"]["value"] == 60
-    for name in ("『銃 可愛い 青春』", "百科事典", "古典の詩集"):
-        assert tulip[name]["tailor_made"] is False
     gun = tulip["『銃 可愛い 青春』"]
-    assert not gun["used"] and gun["value"] == 0 and gun["exp"] == 0
-    assert gun["tier"] is None and gun["label"] is None
+    assert gun["used"] and gun["value"] == 40 and gun["label"] == "A"
+    assert not any(g["tailor_made"] for g in tulip.values())
+    book = tulip["禁断の愛～許されないからこそ美しく～"]
+    assert not book["used"] and book["value"] == 0 and book["exp"] == 0
+    assert book["tier"] is None and book["label"] is None
     # 使える贈り物が無いノードは 0
     assert rows["翡翠花"]["ev"] == 0
     # 高級贈り物だけの設定では 2次ノードは変わらない
@@ -295,15 +296,15 @@ def test_compare_skip_low_normal_uses_only_super_and_above():
 
 def test_compare_skip_low_picks_another_member():
     members = [
-        {"label": "A", "weight": 2.0, "present": {"夏模様の浮き輪": "favorite"}},
-        {"label": "B", "weight": 1.0, "present": {"夏模様の浮き輪": "superFavorite"}},
+        {"label": "A", "weight": 3.0, "present": {}},
+        {"label": "B", "weight": 1.0, "present": {"夏模様の浮き輪": "favorite"}},
     ]
-    # 普段は A（2 × 40 = 80）。中を使わないなら B（1 × 60）に贈る
+    # 普段は好み無しの A（3 × 20 = 60）。小を使わないなら B（1 × 40）に贈る
     on = _by_node(compare_second_nodes(_GIFTS, members))["翡翠花"]["gifts"][0]
-    assert on["label"] == "A" and on["value"] == 80
+    assert on["tier"] is None and on["value"] == 60
     off = _by_node(compare_second_nodes(_GIFTS, members, skip_low={"normal"}))
     gift = off["翡翠花"]["gifts"][0]
-    assert gift["label"] == "B" and gift["value"] == 60 and gift["used"]
+    assert gift["label"] == "B" and gift["value"] == 40 and gift["used"]
 
 
 def test_compare_skip_low_without_members_uses_nothing():
@@ -312,13 +313,7 @@ def test_compare_skip_low_without_members_uses_nothing():
 
 
 def test_compare_skip_low_with_tailor_made():
-    members = [
-        {
-            "label": "A",
-            "weight": 1.0,
-            "present": {"百科事典": "ultraFavorite", "古典の詩集": "favorite"},
-        }
-    ]
+    members = [{"label": "A", "weight": 1.0, "present": {"百科事典": "ultraFavorite"}}]
     rows = _by_node(
         compare_second_nodes(_GIFTS, members, tailor_made=True, skip_low={"normal"})
     )
@@ -329,8 +324,19 @@ def test_compare_skip_low_with_tailor_made():
     assert rows["チューリップ"]["ev"] == pytest.approx((80 + 40 * 5) / 6)
 
 
-def test_compare_skip_low_box_unused_when_nothing_is_super():
+def test_compare_skip_low_with_medium_box():
+    # 選択ボックスで「中」（40）の贈り物を選べるなら、使わない贈り物も 1つ 20
     members = [{"label": "A", "weight": 1.0, "present": {"百科事典": "favorite"}}]
+    rows = _by_node(
+        compare_second_nodes(_GIFTS, members, tailor_made=True, skip_low={"normal"})
+    )
+    tulip = {g["name"]: g for g in rows["チューリップ"]["gifts"]}
+    assert tulip["古典の詩集"]["tailor_made"] and tulip["古典の詩集"]["value"] == 20
+    assert rows["チューリップ"]["ev"] == pytest.approx((40 + 20 * 5) / 6)
+
+
+def test_compare_skip_low_box_unused_without_favorites():
+    members = [{"label": "A", "weight": 1.0, "present": {}}]
     rows = compare_second_nodes(_GIFTS, members, tailor_made=True, skip_low={"normal"})
     assert all(r["ev"] == 0 for r in rows)
     assert not any(g["used"] or g["tailor_made"] for r in rows for g in r["gifts"])
@@ -588,15 +594,15 @@ def test_tailor_made_matches_simulation(tier):
     assert simulated == pytest.approx(exact, rel=0.01)
 
 
-def test_craft_skip_low_high_uses_only_ultra():
+def test_craft_skip_low_high_skips_only_plain():
     members = [
-        {"label": "A", "weight": 1.0, "present": {"レースの枕": "ultraFavorite"}}
+        {"label": "A", "weight": 1.0, "present": {"レースの枕": "superFavorite"}}
     ]
     on = craft_expected_exp(_CRAFT_GIFTS, members)
     off = craft_expected_exp(_CRAFT_GIFTS, members, skip_low={"high"})
     values = _craft_values(off)
-    # 高級贈り物は特大 (240) だけ使い、中 (120)・大 (180) は使わない
-    assert values["レースの枕"]["used"] and values["レースの枕"]["value"] == 240
+    # 高級贈り物は大 (180) なら使い、中（好み無し 120）は使わない
+    assert values["レースの枕"]["used"] and values["レースの枕"]["value"] == 180
     others = [v for n, v in values.items() if n in _HIGH_NAMES and n != "レースの枕"]
     assert others and all(not v["used"] and v["value"] == 0 for v in others)
     # 通常贈り物は変わらない
@@ -606,10 +612,9 @@ def test_craft_skip_low_high_uses_only_ultra():
     assert [t["ev"] for t in off["tiers"][:2]] == [t["ev"] for t in on["tiers"][:2]]
 
 
-def test_craft_skip_low_super_high_gift_is_unused():
-    members = [
-        {"label": "A", "weight": 1.0, "present": {"レースの枕": "superFavorite"}}
-    ]
+def test_craft_skip_low_high_favorite_tier_is_still_plain():
+    # 高級贈り物の favorite は効果「中」（120）で好み無しと同じなので使わない
+    members = [{"label": "A", "weight": 1.0, "present": {"レースの枕": "favorite"}}]
     values = _craft_values(craft_expected_exp(_CRAFT_GIFTS, members, skip_low={"high"}))
     assert not values["レースの枕"]["used"]
 
@@ -684,12 +689,10 @@ def test_nc_craft_exp_skip_low(monkeypatch, _nc_db):
 
 
 def test_nc_craft_exp_tailor_made_box_unused(monkeypatch, _nc_db):
-    # 選択ボックスで選べるのが「中」の百科事典だけで、中を使わないとき
+    # 通常贈り物を好物にしている衣装がいなくて、小を使わないとき
     monkeypatch.setattr(callbacks, "load_gifts", lambda: _CRAFT_GIFTS)
-    monkeypatch.setattr(
-        callbacks, "get_costume_present_map", lambda cid: {"百科事典": "favorite"}
-    )
+    monkeypatch.setattr(callbacks, "get_costume_present_map", lambda cid: {})
     on = callbacks.nc_craft_exp([1], [], [], ["on"], ["high"], [])
     note = _texts(on[2])[0]
-    assert "効果「大」以上で贈れるものが無い" in note
+    assert "どれも効果「小」にしかならない" in note
     assert "期待値は変わりません" in note
