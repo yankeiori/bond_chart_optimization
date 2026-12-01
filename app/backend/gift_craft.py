@@ -135,8 +135,9 @@ def compare_second_nodes(
     members : [{"label": 表示名, "weight": 重み, "present": {gift_id: tier}}]
         空なら全贈り物を好み無し（小）として扱う。
     tailor_made : テイラーメイドで選択ボックスにするか（既定はしない）。
-    skip_low : 効果が低いときは使わない贈り物の種類（"normal" / "high"。
-        LOW_TIERS 参照）。使える衣装が無い贈り物は使わない（価値 0）。
+    skip_low : 効果が最も低い（好物でない）ときは使わない贈り物の種類
+        （"normal" / "high"。通常贈り物の「小」・高級贈り物の「中」）。
+        誰に贈っても効果が最も低い贈り物は使わない（価値 0）。
 
     Returns
     -------
@@ -166,14 +167,6 @@ def compare_second_nodes(
     return rows
 
 
-# 「効果が低いときは使わない」にできる贈り物の種類と、その低い効果の
-# present.tier（None は好みに入らない）。通常贈り物は中以下（小・中）、
-# 高級贈り物は大以下（中・大）。全員向けの贈り物（normal-all など）は対象外。
-LOW_TIERS: dict[str, frozenset[str | None]] = {
-    "normal": frozenset({None, "favorite"}),
-    "high": frozenset({None, "favorite", "superFavorite"}),
-}
-
 # members が空のときに贈る相手（好み無しの衣装）
 _NO_PREFERENCE = ({"label": None, "weight": 1.0, "present": {}},)
 
@@ -184,11 +177,13 @@ def _best_member(
     """贈り物を最も価値が高くなる衣装に贈ったときの値と、その衣装。
 
     members が空なら好み無しの衣装に贈るものとする。gift_type が skip_low に
-    含まれる贈り物は、効果が低い（LOW_TIERS）衣装には贈らない。贈れる衣装が
-    無ければ使わない（used が偽、value / exp は 0）。
+    含まれる贈り物は、効果が最も低い（好物でないときと同じ EXP の）衣装には
+    贈らない（全員向けの normal-all などは対象外）。贈れる衣装が無ければ
+    使わない（used が偽、value / exp は 0）。
     """
     gift_type = gift["gift_type"]
-    low = LOW_TIERS.get(gift_type, frozenset()) if gift_type in skip_low else ()
+    # 効果が最も低い EXP（通常は「小」20、高級は「中」120）。これ以下は使わない
+    min_exp = gift_exp(gift_type) if gift_type in skip_low else -1
     best = {
         "id": gift["id"],
         "name": gift["name"],
@@ -199,9 +194,9 @@ def _best_member(
     }
     for m in members or _NO_PREFERENCE:
         tier = m["present"].get(gift["id"])
-        if tier in low:
-            continue
         exp = gift_exp(gift_type, tier)
+        if exp <= min_exp:
+            continue
         value = m["weight"] * exp
         # 同値なら好物にしている衣装を優先して表示する
         if value > best["value"] or (

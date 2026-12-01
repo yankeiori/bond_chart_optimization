@@ -2901,14 +2901,14 @@ def _nc_gift_row(gift: dict, gifts_by_id: dict, weighted: bool) -> html.Div:
     """ノード内訳の贈り物1行（アイコン・名前・値・贈る相手）。
 
     テイラーメイドで選択ボックスにする贈り物は、贈る相手の前に選択
-    ボックスのアイコンを付ける（値は選択ボックスの半分）。効果が低くて
-    使わない贈り物は、贈る相手の代わりに「使わない」と出す。
+    ボックスのアイコンを付ける（値は選択ボックスの半分）。誰に贈っても効果が
+    最も低くて使わない贈り物は、贈る相手の代わりに「使わない」と出す。
     """
     if not gift["used"]:
         target = [
             html.Span(
                 "使わない",
-                title="効果が低い衣装にしか贈れないため、使わない（0 として数える）",
+                title="誰に贈っても効果が最も低いため、使わない（0 として数える）",
                 style={"color": "#aaa"},
             )
         ]
@@ -3000,8 +3000,8 @@ def _nc_result(
                 else ""
             )
             + (
-                "「使わない」の贈り物は、効果が低い衣装にしか贈れないため、"
-                "0 として数えます。"
+                "「使わない」の贈り物は、選んだ衣装の誰に贈っても効果が最も低い"
+                "（通常贈り物は「小」・高級贈り物は「中」）ため、0 として数えます。"
                 if skip_low
                 else ""
             ),
@@ -3011,12 +3011,12 @@ def _nc_result(
     ]
 
 
-# 「効果が低くても使う」チェック（nc-use-low）の選択肢。gift_craft.LOW_TIERS のキー
+# 「効果が最も低くても使う」チェック（nc-use-low）の選択肢（贈り物の gift_type）
 _NC_LOW_TYPES = frozenset({"normal", "high"})
 
 
 def _nc_skip_low(use_low) -> frozenset[str]:
-    """nc-use-low の値から、効果が低いときは使わない贈り物の種類を返す。"""
+    """nc-use-low の値から、効果が最も低いときは使わない贈り物の種類を返す。"""
     return _NC_LOW_TYPES - set(use_low or [])
 
 
@@ -3096,7 +3096,7 @@ def _nc_tailor_made_note(result: dict, unit: str) -> html.P | None:
     value = f"{_nc_num(box['value'])}{unit}"
     if not box["used"]:
         text = (
-            "選択ボックスで選べる通常贈り物に、効果「大」以上で贈れるものが無いため、"
+            "選択ボックスで選べる通常贈り物が、どれも効果「小」にしかならないため、"
             "テイラーメイドしても期待値は変わりません。"
         )
     elif converted:
