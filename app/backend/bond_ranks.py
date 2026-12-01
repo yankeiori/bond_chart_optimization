@@ -36,6 +36,19 @@ def valid_rank(value) -> int | None:
     return rank
 
 
+def clears_rank(value) -> bool:
+    """絆ランク管理ページの入力が「未設定にする」か（空欄または 0）。
+
+    0 は未所持の意味で入力できるようにする（読み取りで所持扱いになった
+    衣装を未設定に戻すときなど）。
+    """
+    if value is None or value == "":
+        return True
+    return (
+        not isinstance(value, bool) and isinstance(value, (int, float)) and value == 0
+    )
+
+
 def normalize_bond_ranks(data) -> list[dict]:
     """保存データを検証済みの [{costume_id, rank}, ...] にする。
 
@@ -86,11 +99,11 @@ def save_bond_ranks(data, rank_by_costume: dict) -> dict:
 def apply_page_edits(data, rank_by_costume: dict) -> dict:
     """絆ランク管理ページの入力欄の値を保存データへ反映する。
 
-    絆ランクが空欄の衣装は未設定（保存データから削除）に、範囲外の値は
+    絆ランクが空欄か 0 の衣装は未設定（保存データから削除）に、範囲外の値は
     保存済みの値のまま（未設定なら未設定のまま）にする。入力欄に無い
     衣装は変更しない。
     """
-    cleared = {_to_int(k) for k, v in rank_by_costume.items() if v is None or v == ""}
+    cleared = {_to_int(k) for k, v in rank_by_costume.items() if clears_rank(v)}
     saved = save_bond_ranks(data, rank_by_costume)
     return bond_ranks_data(
         [e for e in saved["costumes"] if e["costume_id"] not in cleared]
