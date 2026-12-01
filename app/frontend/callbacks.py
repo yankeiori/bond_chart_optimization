@@ -2891,8 +2891,17 @@ def nc_render_weights(costume_ids, use_weight, values, ids):
     ]
 
 
+def _nc_num(value: float) -> str:
+    """期待値以外の値の表示（小数1桁まで、末尾の 0 は省く）。"""
+    return f"{round(value, 1):g}"
+
+
 def _nc_gift_row(gift: dict, gifts_by_id: dict, weighted: bool) -> html.Div:
-    """ノード内訳の贈り物1行（アイコン・名前・値・贈る相手）。"""
+    """ノード内訳の贈り物1行（アイコン・名前・値・贈る相手）。
+
+    テイラーメイドで選択ボックスにする贈り物は、贈る相手の前に選択
+    ボックスのアイコンを付ける（値は選択ボックスの半分）。
+    """
     if gift["tier"]:
         target = [
             html.Img(
@@ -2904,7 +2913,16 @@ def _nc_gift_row(gift: dict, gifts_by_id: dict, weighted: bool) -> html.Div:
         ]
     else:
         target = [html.Span("好物なし", style={"color": "#aaa"})]
-    value = f"{gift['value']:.1f}" if weighted else f"{gift['exp']} EXP"
+    if gift["tailor_made"]:
+        target.insert(
+            0,
+            html.Img(
+                src=icon_src("gift", "贈り物選択ボックス"),
+                title="2つで贈り物選択ボックス1つにして贈る（1つあたりの値）",
+                style={"height": "18px", "verticalAlign": "middle"},
+            ),
+        )
+    value = f"{gift['value']:.1f}" if weighted else f"{_nc_num(gift['exp'])} EXP"
     return html.Div(
         [
             html.Img(
@@ -2919,7 +2937,9 @@ def _nc_gift_row(gift: dict, gifts_by_id: dict, weighted: bool) -> html.Div:
     )
 
 
-def _nc_result(rows: list[dict], gifts: list[dict], weighted: bool) -> list:
+def _nc_result(
+    rows: list[dict], gifts: list[dict], weighted: bool, tailor_made: bool = False
+) -> list:
     """ノードの期待値ランキング。各ノードは内訳を折りたたみで持つ。"""
     gifts_by_id = {g["id"]: g for g in gifts}
     top = rows[0]["ev"] if rows else 0
@@ -2958,7 +2978,13 @@ def _nc_result(rows: list[dict], gifts: list[dict], weighted: bool) -> list:
         html.P(
             ("期待値（重み × EXP）" if weighted else "期待値（EXP）")
             + "の高い順。行をクリックすると、出る贈り物とそれを贈る衣装を"
-            "表示します。",
+            "表示します。"
+            + (
+                "選択ボックスのアイコンが付いた贈り物は、2つで贈り物選択"
+                "ボックス1つにする分で、選択ボックスの半分の値で数えます。"
+                if tailor_made
+                else ""
+            ),
             style={"fontSize": "0.8rem", "color": "#888", "margin": "0 0 8px"},
         ),
         *items,
@@ -2970,9 +2996,10 @@ def _nc_result(rows: list[dict], gifts: list[dict], weighted: bool) -> list:
     Input("nc-costume-dropdown", "value"),
     Input("nc-use-weight", "value"),
     Input({"type": "nc-weight", "costume": ALL}, "value"),
+    Input("nc-tailor-made", "value"),
     State({"type": "nc-weight", "costume": ALL}, "id"),
 )
-def nc_compare(costume_ids, use_weight, weight_values, weight_ids):
+def nc_compare(costume_ids, use_weight, weight_values, tailor_made, weight_ids):
     """選択中の衣装で2次ノードの期待値を計算して並べる。"""
     if not costume_ids:
         return html.P(
@@ -2986,7 +3013,9 @@ def nc_compare(costume_ids, use_weight, weight_values, weight_ids):
         )
     weighted = bool(use_weight)
     members = _nc_members(costume_ids, weighted, weight_values, weight_ids)
-    return _nc_result(compare_second_nodes(gifts, members), gifts, weighted)
+    tailor_made = bool(tailor_made)
+    rows = compare_second_nodes(gifts, members, tailor_made=tailor_made)
+    return _nc_result(rows, gifts, weighted, tailor_made)
 
 
 def _nc_members(costume_ids, weighted: bool, weight_values, weight_ids) -> list:
@@ -3018,8 +3047,40 @@ def _nc_craft_node_row(node: dict, unit: str) -> html.Div:
     )
 
 
+def _nc_tailor_made_note(result: dict, unit: str) -> html.P | None:
+    """テイラーメイドで作る選択ボックスの値と、それで計算が変わるかの説明。"""
+    box = result["box"]
+    if box is None:
+        return None
+    converted = any(
+        g["tailor_made"]
+        for t in result["tiers"]
+        for n in t["nodes"]
+        for g in n["gifts"]
+    )
+    value = f"{_nc_num(box['value'])}{unit}"
+    if converted:
+        target = f"{box['label']}に" if box["label"] else ""
+        text = (
+            f"選択ボックス1つは、{target}「{box['name']}」を贈って {value}。"
+            f"1つの値がその半分（{_nc_num(box['value'] / 2)}{unit}）より低い"
+            "通常贈り物は、2つずつ選択ボックスにして計算しています。"
+        )
+    else:
+        text = (
+            f"選択ボックス1つの値（{value}）が通常贈り物2つ分を超えないため、"
+            "テイラーメイドしても期待値は変わりません。"
+        )
+    return html.P(
+        text, style={"fontSize": "0.8rem", "color": "#888", "margin": "0 0 8px"}
+    )
+
+
 def _nc_craft_result(result: dict, weighted: bool) -> list:
-    """製造1回あたりの期待値。段ごとの内訳を折りたたみで持つ。"""
+    """製造1回あたりの期待値。段ごとの内訳を折りたたみで持つ。
+
+    テイラーメイドするときは、選択ボックスの値の説明を内訳の前に置く。
+    """
     unit = "" if weighted else " EXP"
     top = max((t["ev"] for t in result["tiers"]), default=0)
     tiers = []
@@ -3050,6 +3111,7 @@ def _nc_craft_result(result: dict, weighted: bool) -> list:
                 className="nc-node",
             )
         )
+    note = _nc_tailor_made_note(result, unit)
     return [
         html.Div(
             [
@@ -3066,6 +3128,7 @@ def _nc_craft_result(result: dict, weighted: bool) -> list:
             "（出現率）、実際に選ばれる確率（採用率）、期待値を表示します。",
             style={"fontSize": "0.8rem", "color": "#888", "margin": "4px 0 8px"},
         ),
+        *([note] if note else []),
         *tiers,
     ]
 
@@ -3075,9 +3138,10 @@ def _nc_craft_result(result: dict, weighted: bool) -> list:
     Input("nc-costume-dropdown", "value"),
     Input("nc-use-weight", "value"),
     Input({"type": "nc-weight", "costume": ALL}, "value"),
+    Input("nc-tailor-made", "value"),
     State({"type": "nc-weight", "costume": ALL}, "id"),
 )
-def nc_craft_exp(costume_ids, use_weight, weight_values, weight_ids):
+def nc_craft_exp(costume_ids, use_weight, weight_values, tailor_made, weight_ids):
     """選択中の衣装で、製造1回あたりの期待値（1〜3次の合計）を計算する。"""
     if not costume_ids:
         return []
@@ -3086,7 +3150,8 @@ def nc_craft_exp(costume_ids, use_weight, weight_values, weight_ids):
         return []
     weighted = bool(use_weight)
     members = _nc_members(costume_ids, weighted, weight_values, weight_ids)
-    return _nc_craft_result(craft_expected_exp(gifts, members), weighted)
+    result = craft_expected_exp(gifts, members, tailor_made=bool(tailor_made))
+    return _nc_craft_result(result, weighted)
 
 
 # ======================================================================

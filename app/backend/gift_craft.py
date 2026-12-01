@@ -112,12 +112,17 @@ PETAL_NODE: tuple[str, str, tuple[str, ...]] = (
 )
 
 
-def compare_second_nodes(gifts: list[dict], members: list[dict]) -> list[dict]:
+def compare_second_nodes(
+    gifts: list[dict], members: list[dict], tailor_made: bool = False
+) -> list[dict]:
     """2次ノードごとに、1回の製造で出る贈り物の絆EXP期待値を比べる。
 
     贈り物1つの価値は、絆上げ対象のうち最も効果が高い衣装に贈ったときの
     (重み × 獲得EXP) とする。ノードの期待値はノード内の贈り物（等確率）の
     価値の平均。花弁ノード（全種から等確率）も比較対象に含める。
+
+    tailor_made が真なら、通常贈り物2つから贈り物選択ボックス1つを作る
+    テイラーメイドを使い、贈り物の価値を _gift_value で求める。
 
     Parameters
     ----------
@@ -125,16 +130,19 @@ def compare_second_nodes(gifts: list[dict], members: list[dict]) -> list[dict]:
         gift.name で対応表と突き合わせ、DB に無い贈り物は計算から除く。
     members : [{"label": 表示名, "weight": 重み, "present": {gift_id: tier}}]
         空なら全贈り物を好み無し（小）として扱う。
+    tailor_made : テイラーメイドで選択ボックスにするか（既定はしない）。
 
     Returns
     -------
     期待値の降順（同値は定義順）に並べた
     [{"node", "category", "ev", "gifts": [{"id", "name", "value", "exp",
-      "tier", "label"}]}]。
+      "tier", "label", "tailor_made"}]}]。
     value は重み付きの値、exp/tier/label はその値を出した衣装のもの
-    （好物にしている衣装が無ければ tier/label は None）。
+    （好物にしている衣装が無ければ tier/label は None）。tailor_made が
+    真の贈り物は選択ボックスにする分（_gift_value 参照）。
     """
     by_name = {g["name"]: g for g in gifts}
+    box = _select_box(by_name, members) if tailor_made else None
     rows = []
     for node, category, names in (*SECOND_NODES, PETAL_NODE):
         details = []
@@ -142,7 +150,7 @@ def compare_second_nodes(gifts: list[dict], members: list[dict]) -> list[dict]:
             gift = by_name.get(name)
             if gift is None:
                 continue
-            details.append(_best_member(gift, members))
+            details.append(_gift_value(gift, members, box))
         if not details:
             continue
         ev = sum(d["value"] for d in details) / len(details)
@@ -176,6 +184,58 @@ def _best_member(gift: dict, members: list[dict]) -> dict:
                 label=m["label"] if tier else None,
             )
     return best
+
+
+# 製造で出る贈り物の名前（定義順）。贈り物選択ボックスで選べるのは、
+# このうち通常贈り物の35種。
+_CRAFT_GIFT_NAMES: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        gift_name
+        for nodes in TIERS
+        for *_, node_gifts in nodes
+        for gift_name, *_ in node_gifts
+    )
+)
+
+
+def _select_box(by_name: dict[str, dict], members: list[dict]) -> dict | None:
+    """テイラーメイドで作る贈り物選択ボックス1個の価値と、それを贈る衣装。
+
+    選択ボックスでは製造で出る通常贈り物（35種）から1つを選べるので、
+    その中で最も価値が高い贈り物を選んだときの _best_member を返す
+    （"name" は選ぶ贈り物）。通常贈り物が1つも無ければ None。
+    """
+    best = None
+    for name in _CRAFT_GIFT_NAMES:
+        gift = by_name.get(name)
+        if gift is None or gift["gift_type"] != "normal":
+            continue
+        cand = _best_member(gift, members)
+        if best is None or cand["value"] > best["value"]:
+            best = cand
+    return best
+
+
+def _gift_value(gift: dict, members: list[dict], box: dict | None) -> dict:
+    """製造で出た贈り物1つの価値（_best_member に "tailor_made" を足したもの）。
+
+    box（テイラーメイドで作る選択ボックス）があれば、通常贈り物は
+    そのまま贈る値と、2つで選択ボックス1つにする値（box の半分）の
+    大きい方にする。選択ボックスにする方なら tailor_made を真にし、
+    value / exp は box の半分、tier / label は box を贈る衣装のものにする。
+    """
+    value = {**_best_member(gift, members), "tailor_made": False}
+    if box is None or gift["gift_type"] != "normal":
+        return value
+    if box["value"] / 2 > value["value"]:
+        value.update(
+            value=box["value"] / 2,
+            exp=box["exp"] / 2,
+            tier=box["tier"],
+            label=box["label"],
+            tailor_made=True,
+        )
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -221,7 +281,9 @@ def _miss_prob(tier: int, top: frozenset[int]) -> float:
     return _none_offered(float(weights[mask].sum()), weights[~mask])
 
 
-def craft_expected_exp(gifts: list[dict], members: list[dict]) -> dict:
+def craft_expected_exp(
+    gifts: list[dict], members: list[dict], tailor_made: bool = False
+) -> dict:
     """製造1回で、1〜3次ノードから得られる贈り物の絆EXP期待値。
 
     各段では、未選択のノードから重み付きで1つ選ぶことを OFFERED_NODES 回
@@ -232,21 +294,28 @@ def craft_expected_exp(gifts: list[dict], members: list[dict]) -> dict:
     compare_second_nodes と同じく、絆上げ対象のうち最も効果が高い衣装に
     贈ったときの (重み × 獲得EXP)。個数は最小〜最大を等確率とする。
 
+    tailor_made は compare_second_nodes と同じ。高級贈り物は対象外。
+
     Parameters
     ----------
     gifts, members : compare_second_nodes と同じ。
+    tailor_made : テイラーメイドで選択ボックスにするか（既定はしない）。
 
     Returns
     -------
-    {"ev": 合計, "tiers": [{"tier", "ev", "nodes": [...]}]}
+    {"ev": 合計, "tiers": [{"tier", "ev", "nodes": [...]}], "box": ...}
     nodes は贈り物が出るノードを期待値の降順に並べた
     [{"id", "name", "ev", "offered": 提示される確率, "pick": 選ぶ確率,
       "gifts": [{"id", "name", "rate", "amount", "value", "exp", "tier",
-      "label"}]}]。
+      "label", "tailor_made"}]}]。
+    tailor_made が真の贈り物は選択ボックスにする分（_gift_value 参照）。
+    box はテイラーメイドで作る選択ボックス1個（_select_box の値）。
+    テイラーメイドしないときは None。
     期待値が同じノードはどれを選んでも同じなので、同率のノードをまとめて
     選ぶ確率を求め、各ノードの pick はそれを提示される確率で按分した値。
     """
     by_name = {g["name"]: g for g in gifts}
+    box = _select_box(by_name, members) if tailor_made else None
     best = {}
     tiers = []
     for tier, nodes in enumerate(TIERS, start=1):
@@ -260,7 +329,7 @@ def craft_expected_exp(gifts: list[dict], members: list[dict]) -> dict:
                 if gift is None:
                     continue
                 if gift_name not in best:
-                    best[gift_name] = _best_member(gift, members)
+                    best[gift_name] = _gift_value(gift, members, box)
                 details.append(
                     {
                         **best[gift_name],
@@ -303,4 +372,4 @@ def craft_expected_exp(gifts: list[dict], members: list[dict]) -> dict:
         for r in rows:
             del r["index"]
         tiers.append({"tier": tier, "ev": tier_ev, "nodes": rows})
-    return {"ev": sum(t["ev"] for t in tiers), "tiers": tiers}
+    return {"ev": sum(t["ev"] for t in tiers), "tiers": tiers, "box": box}
