@@ -8,6 +8,7 @@ from app.backend.bond_exp import BOND_EXP_PER_LEVEL
 from app.backend.bond_ranks import (
     apply_page_edits,
     bond_rank_stats,
+    clears_rank,
     merge_ocr_cards,
     normalize_bond_ranks,
     ranks_for_costumes,
@@ -82,8 +83,31 @@ class TestApplyPageEdits:
         assert [e["costume_id"] for e in new["costumes"]] == [2]
 
     def test_out_of_range_keeps_old(self):
-        new = apply_page_edits(self.DATA, {1: 101, 3: 0})
+        new = apply_page_edits(self.DATA, {1: 101, 2: -1, 3: 101})
         assert new["costumes"] == self.DATA["costumes"]
+
+    def test_zero_clears(self):
+        # 0 は未所持として未設定に戻す（読み取りで所持扱いになった衣装など）
+        new = apply_page_edits(self.DATA, {1: 0, 2: 30, 3: 0.0})
+        assert [e["costume_id"] for e in new["costumes"]] == [2]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, True),
+        ("", True),
+        (0, True),
+        (0.0, True),
+        (1, False),
+        (0.5, False),
+        (-1, False),
+        ("0", False),
+        (False, False),
+    ],
+)
+def test_clears_rank(value, expected):
+    assert clears_rank(value) is expected
 
     def test_new_and_unlisted(self):
         # 入力欄に無い衣装 (2) はそのまま、新しく入力した衣装 (3) は追加
@@ -419,6 +443,18 @@ class TestBmOcrApply:
         )
         assert ranks == [30, 20, 72]
         assert n == 2
+
+    def test_zero_clears_and_out_of_range_skipped(self):
+        ids = [{"type": "bm-rank", "costume": c} for c in (1, 2, 3)]
+        ranks, n = _bm_ocr_apply(
+            [0, 101, ""],
+            [{"costume": c} for c in (1, 2, 3)],
+            [30, 20, 10],
+            ids,
+        )
+        # 0 は未設定（空欄）に、範囲外・空欄は変えない
+        assert ranks == [None, 20, 10]
+        assert n == 1
 
 
 class TestBondRankStats:

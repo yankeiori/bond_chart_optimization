@@ -55,6 +55,7 @@ from app.backend.bond_ranks import (
     TOP_COUNT,
     apply_page_edits,
     bond_rank_stats,
+    clears_rank,
     merge_ocr_cards,
     normalize_bond_ranks,
     ranks_for_costumes,
@@ -3207,6 +3208,7 @@ def nc_craft_exp(
 
 # 絆ランク欄は min/max を付けない（範囲外の値が None になり「空欄 =
 # 未設定に戻す」と区別できなくなるため）。範囲外は保存せず赤枠で示す。
+# 0 は未設定に戻す（bond_ranks.clears_rank。一覧の欄は main.py で空欄にする）。
 BM_RANK_STYLE = {"width": "80px", "textAlign": "center"}
 # 一覧の行の絆ランク欄（幅は表の列に合わせる）。赤枠の切り替えは main.py
 BM_ROW_RANK_STYLE = {"width": "100%", "textAlign": "center"}
@@ -3339,7 +3341,7 @@ def bm_render(_n, bond_ranks):
     prevent_initial_call=True,
 )
 def bm_save_edits(rank_values, rank_ids, bond_ranks):
-    """入力欄の値を保存する。絆ランクを空欄にした衣装は未設定に戻す。
+    """入力欄の値を保存する。絆ランクを空欄か 0 にした衣装は未設定に戻す。
 
     行が無い（描画前）ときは何もしない。入力欄に無い衣装は変更しない。
     """
@@ -3628,8 +3630,8 @@ def _bm_ocr_preview(result, bond_ranks, options: list[dict]):
     """スクリーンショットの読み取り結果（assets/bond_ocr.js）の
     状態メッセージと確認表。Returns (状態メッセージ, 確認表)。
 
-    確認表の絆ランク欄は修正でき、空欄にした衣装は反映しない（名前が衣装と
-    食い違った衣装は最初から空欄）。要確認の衣装を先に並べ、画像と見比べられるようカードの切り抜きの
+    確認表の絆ランク欄は修正でき、空欄にした衣装は反映せず、0 にした衣装は
+    未設定にする（名前が衣装と食い違った衣装は最初から空欄）。要確認の衣装を先に並べ、画像と見比べられるようカードの切り抜きの
     置き場所を付ける（切り抜きはブラウザ内で入れる。assets/bond_ocr.js の crops）。
     確実に読めて現在の絆ランクと同じ衣装は反映しても変わらないので表に出さない
     （要確認の衣装は読み間違いの可能性があるので、同じ値でも出す）。
@@ -3706,7 +3708,8 @@ def _bm_ocr_preview(result, bond_ranks, options: list[dict]):
             f"（要確認 {n_uncertain}）" if n_uncertain else "",
             "。",
             f"変更のない {n_same} 衣装は表示していません。" if n_same else "",
-            "内容を確認して「絆ランク管理に反映」を押してください。",
+            "内容を確認して「絆ランク管理に反映」を押してください"
+            "（空欄の衣装は反映せず、0 にした衣装は未設定にします）。",
             *notes,
         ]
     )
@@ -3785,7 +3788,8 @@ def _bm_ocr_preview(result, bond_ranks, options: list[dict]):
                 "絆ランク管理に反映",
                 id="bm-ocr-apply-btn",
                 n_clicks=0,
-                title="確認表の絆ランクを下の一覧に反映して保存する（空欄の衣装は反映しない）",
+                title="確認表の絆ランクを下の一覧に反映して保存する"
+                "（空欄の衣装は反映しない。0 の衣装は未設定にする）",
                 className=BOND_RANKS_BTN_CLASS,
             ),
             className="bm-ocr-apply-bar",
@@ -3822,13 +3826,15 @@ def _bm_ocr_apply(ocr_values, ocr_ids, rank_values, rank_ids):
     """確認表の絆ランクを一覧の入力欄の値にする。
 
     Returns (絆ランク欄の値, 反映した衣装数)。確認表で空欄・
-    範囲外の衣装は変えない。
+    範囲外の衣装は変えず、0 の衣装は未設定（空欄）にする。
     """
     new = {}
     for v, oid in zip(ocr_values, ocr_ids):
         rank = valid_rank(v)
         if rank is not None:
             new[oid["costume"]] = rank
+        elif v not in (None, "") and clears_rank(v):  # 0
+            new[oid["costume"]] = None
     old = {rid["costume"]: v for v, rid in zip(rank_values, rank_ids)}
     ranks = [new.get(rid["costume"], v) for v, rid in zip(rank_values, rank_ids)]
     return ranks, sum(cid in old for cid in new)
