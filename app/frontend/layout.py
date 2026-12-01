@@ -1307,7 +1307,9 @@ def create_node_compare_layout() -> html.Div:
                 "最大値で比較します（優先して上げたい衣装の重みを大きくする、"
                 "など）。テイラーメイドをオンにすると、通常贈り物2つで"
                 "贈り物選択ボックス1つを作れるものとして、その方が得な贈り物は"
-                "選択ボックスの半分の値で数えます。あわせて、1〜3次ノードまで"
+                "選択ボックスの半分の値で数えます。効果が低い贈り物（通常贈り物の"
+                "「中」以下・高級贈り物の「大」以下）を使わない設定にすると、"
+                "それでしか贈れない贈り物は 0 として数えます。あわせて、1〜3次ノードまで"
                 "含めた製造1回あたりの期待値も表示します。",
             ),
             panel(
@@ -1339,6 +1341,26 @@ def create_node_compare_layout() -> html.Div:
                             }
                         ],
                         value=[],
+                        persistence=True,
+                        persistence_type="local",
+                        style={"marginTop": "4px", "fontSize": "0.85rem"},
+                    ),
+                    # 外した種類は、効果が低い衣装にしか贈れないときに使わない
+                    # （gift_craft.LOW_TIERS。値は callbacks._nc_skip_low で読む）
+                    dcc.Checklist(
+                        id="nc-use-low",
+                        options=[
+                            {
+                                "label": " 通常贈り物を効果「中」以下でも使う",
+                                "value": "normal",
+                            },
+                            {
+                                "label": " 高級贈り物を効果「大」以下でも使う"
+                                "（高級贈り物は3次ノードでだけ出ます）",
+                                "value": "high",
+                            },
+                        ],
+                        value=["normal", "high"],
                         persistence=True,
                         persistence_type="local",
                         style={"marginTop": "4px", "fontSize": "0.85rem"},

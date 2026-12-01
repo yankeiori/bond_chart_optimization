@@ -2900,9 +2900,18 @@ def _nc_gift_row(gift: dict, gifts_by_id: dict, weighted: bool) -> html.Div:
     """ノード内訳の贈り物1行（アイコン・名前・値・贈る相手）。
 
     テイラーメイドで選択ボックスにする贈り物は、贈る相手の前に選択
-    ボックスのアイコンを付ける（値は選択ボックスの半分）。
+    ボックスのアイコンを付ける（値は選択ボックスの半分）。効果が低くて
+    使わない贈り物は、贈る相手の代わりに「使わない」と出す。
     """
-    if gift["tier"]:
+    if not gift["used"]:
+        target = [
+            html.Span(
+                "使わない",
+                title="効果が低い衣装にしか贈れないため、使わない（0 として数える）",
+                style={"color": "#aaa"},
+            )
+        ]
+    elif gift["tier"]:
         target = [
             html.Img(
                 src=icon_src("reaction", TIER_ICON[gift["tier"]]),
@@ -2938,7 +2947,11 @@ def _nc_gift_row(gift: dict, gifts_by_id: dict, weighted: bool) -> html.Div:
 
 
 def _nc_result(
-    rows: list[dict], gifts: list[dict], weighted: bool, tailor_made: bool = False
+    rows: list[dict],
+    gifts: list[dict],
+    weighted: bool,
+    tailor_made: bool = False,
+    skip_low: frozenset[str] = frozenset(),
 ) -> list:
     """ノードの期待値ランキング。各ノードは内訳を折りたたみで持つ。"""
     gifts_by_id = {g["id"]: g for g in gifts}
@@ -2984,11 +2997,26 @@ def _nc_result(
                 "ボックス1つにする分で、選択ボックスの半分の値で数えます。"
                 if tailor_made
                 else ""
+            )
+            + (
+                "「使わない」の贈り物は、効果が低い衣装にしか贈れないため、"
+                "0 として数えます。"
+                if skip_low
+                else ""
             ),
             style={"fontSize": "0.8rem", "color": "#888", "margin": "0 0 8px"},
         ),
         *items,
     ]
+
+
+# 「効果が低くても使う」チェック（nc-use-low）の選択肢。gift_craft.LOW_TIERS のキー
+_NC_LOW_TYPES = frozenset({"normal", "high"})
+
+
+def _nc_skip_low(use_low) -> frozenset[str]:
+    """nc-use-low の値から、効果が低いときは使わない贈り物の種類を返す。"""
+    return _NC_LOW_TYPES - set(use_low or [])
 
 
 @callback(
@@ -2997,9 +3025,12 @@ def _nc_result(
     Input("nc-use-weight", "value"),
     Input({"type": "nc-weight", "costume": ALL}, "value"),
     Input("nc-tailor-made", "value"),
+    Input("nc-use-low", "value"),
     State({"type": "nc-weight", "costume": ALL}, "id"),
 )
-def nc_compare(costume_ids, use_weight, weight_values, tailor_made, weight_ids):
+def nc_compare(
+    costume_ids, use_weight, weight_values, tailor_made, use_low, weight_ids
+):
     """選択中の衣装で2次ノードの期待値を計算して並べる。"""
     if not costume_ids:
         return html.P(
@@ -3014,8 +3045,11 @@ def nc_compare(costume_ids, use_weight, weight_values, tailor_made, weight_ids):
     weighted = bool(use_weight)
     members = _nc_members(costume_ids, weighted, weight_values, weight_ids)
     tailor_made = bool(tailor_made)
-    rows = compare_second_nodes(gifts, members, tailor_made=tailor_made)
-    return _nc_result(rows, gifts, weighted, tailor_made)
+    skip_low = _nc_skip_low(use_low)
+    rows = compare_second_nodes(
+        gifts, members, tailor_made=tailor_made, skip_low=skip_low
+    )
+    return _nc_result(rows, gifts, weighted, tailor_made, skip_low)
 
 
 def _nc_members(costume_ids, weighted: bool, weight_values, weight_ids) -> list:
@@ -3059,7 +3093,12 @@ def _nc_tailor_made_note(result: dict, unit: str) -> html.P | None:
         for g in n["gifts"]
     )
     value = f"{_nc_num(box['value'])}{unit}"
-    if converted:
+    if not box["used"]:
+        text = (
+            "選択ボックスで選べる通常贈り物に、効果「大」以上で贈れるものが無いため、"
+            "テイラーメイドしても期待値は変わりません。"
+        )
+    elif converted:
         target = f"{box['label']}に" if box["label"] else ""
         text = (
             f"選択ボックス1つは、{target}「{box['name']}」を贈って {value}。"
@@ -3139,9 +3178,12 @@ def _nc_craft_result(result: dict, weighted: bool) -> list:
     Input("nc-use-weight", "value"),
     Input({"type": "nc-weight", "costume": ALL}, "value"),
     Input("nc-tailor-made", "value"),
+    Input("nc-use-low", "value"),
     State({"type": "nc-weight", "costume": ALL}, "id"),
 )
-def nc_craft_exp(costume_ids, use_weight, weight_values, tailor_made, weight_ids):
+def nc_craft_exp(
+    costume_ids, use_weight, weight_values, tailor_made, use_low, weight_ids
+):
     """選択中の衣装で、製造1回あたりの期待値（1〜3次の合計）を計算する。"""
     if not costume_ids:
         return []
@@ -3150,7 +3192,12 @@ def nc_craft_exp(costume_ids, use_weight, weight_values, tailor_made, weight_ids
         return []
     weighted = bool(use_weight)
     members = _nc_members(costume_ids, weighted, weight_values, weight_ids)
-    result = craft_expected_exp(gifts, members, tailor_made=bool(tailor_made))
+    result = craft_expected_exp(
+        gifts,
+        members,
+        tailor_made=bool(tailor_made),
+        skip_low=_nc_skip_low(use_low),
+    )
     return _nc_craft_result(result, weighted)
 
 
