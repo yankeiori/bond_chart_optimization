@@ -1305,8 +1305,10 @@ def create_node_compare_layout() -> html.Div:
                 "贈ったときの獲得EXPです。ノード内の贈り物は等確率で出るため、"
                 "その平均を期待値とします。重みを設定すると 重み × EXP の"
                 "最大値で比較します（優先して上げたい衣装の重みを大きくする、"
-                "など）。あわせて、1〜3次ノードまで含めた製造1回あたりの"
-                "期待値も表示します。",
+                "など）。テイラーメイドをオンにすると、通常贈り物2つで"
+                "贈り物選択ボックス1つを作れるものとして、その方が得な贈り物は"
+                "選択ボックスの半分の値で数えます。あわせて、1〜3次ノードまで"
+                "含めた製造1回あたりの期待値も表示します。",
             ),
             panel(
                 [
@@ -1327,6 +1329,20 @@ def create_node_compare_layout() -> html.Div:
                         style={"marginTop": "8px", "fontSize": "0.85rem"},
                     ),
                     html.Div(id="nc-weight-container", style={"marginTop": "6px"}),
+                    dcc.Checklist(
+                        id="nc-tailor-made",
+                        options=[
+                            {
+                                "label": " 贈り物選択ボックスをテイラーメイドする"
+                                "（通常贈り物2つ → 選択ボックス1つ）",
+                                "value": "on",
+                            }
+                        ],
+                        value=[],
+                        persistence=True,
+                        persistence_type="local",
+                        style={"marginTop": "4px", "fontSize": "0.85rem"},
+                    ),
                 ],
                 title="絆上げ対象の衣装",
                 className="panel-soft",
