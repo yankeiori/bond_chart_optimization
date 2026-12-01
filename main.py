@@ -355,13 +355,26 @@ application.clientside_callback(
     prevent_initial_call=True,
 )
 
-# --- 絆ランク管理: 範囲外の絆ランクを赤枠で示す ---
+# --- 絆ランク管理: 0 を入力したら未設定（空欄）に戻す ---
+# （保存側も 0 を未設定として扱う: bond_ranks.clears_rank）
+application.clientside_callback(
+    """
+    function(v) {
+        return v === 0 ? null : window.dash_clientside.no_update;
+    }
+    """,
+    Output({"type": "bm-rank", "costume": MATCH}, "value", allow_duplicate=True),
+    Input({"type": "bm-rank", "costume": MATCH}, "value"),
+    prevent_initial_call=True,
+)
+
+# --- 絆ランク管理: 範囲外の絆ランクを赤枠で示す（0 は未設定に戻すので除く） ---
 application.clientside_callback(
     """
     function(values) {
         const base = {width: '100%', textAlign: 'center'};  // BM_ROW_RANK_STYLE
         return values.map(function (v) {
-            const ok = v === null || v === undefined || v === ''
+            const ok = v === null || v === undefined || v === '' || v === 0
                 || (Number.isInteger(v) && v >= 1 && v <= 100);  // MAX_RANK
             return ok ? base : Object.assign({}, base, {border: '2px solid red', color: 'red'});
         });
