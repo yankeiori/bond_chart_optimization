@@ -189,6 +189,14 @@ class TestBmRows:
         assert rank[1].id == {"type": "bm-rank", "costume": 2}
         assert rank[1].value == 30
 
+    def test_icons_load_lazily(self):
+        """全衣装を並べるので、生徒画像は画面に近づいてから読む（src を付けない）。"""
+        options = [{"value": 1, "label": "ホシノ（水着）"}]
+        icon = _bm_rows(None, options)[0].children[0].children[0]
+        assert isinstance(icon, html.Img)
+        assert getattr(icon, "src", None) is None
+        assert "?v=" in icon.to_plotly_json()["props"]["data-src"]
+
     def test_no_options(self):
         assert "衣装データがありません" in _bm_rows(None, []).children
 

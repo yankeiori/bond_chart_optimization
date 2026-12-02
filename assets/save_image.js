@@ -1,17 +1,31 @@
-document.addEventListener('click', function(e) {
-    if (!e.target || !e.target.closest) return;
+// html2canvas（約 50KB）はページでは読み込まず（app/__init__.py の assets_ignore）、
+// 画像保存のボタンを押したときに初めて読み込む（Render の帯域対策）。
+var _html2canvasPromise = null;
 
-    // 画像保存
-    var imgBtn = e.target.closest('#save-image-btn');
-    if (imgBtn) {
-        var el = document.getElementById('summary-table-container');
-        if (!el) return;
-        if (typeof html2canvas === 'undefined') {
-            alert('画像保存機能を読み込み中です。少し待ってから再度お試しください。');
-            return;
-        }
+function _withHtml2canvas() {
+    if (typeof html2canvas !== 'undefined') return Promise.resolve(html2canvas);
+    if (!_html2canvasPromise) {
+        _html2canvasPromise = new Promise(function(resolve, reject) {
+            var script = document.createElement('script');
+            script.src = '/assets/html2canvas.min.js';
+            script.onload = function() {
+                if (typeof html2canvas === 'undefined') reject(new Error('html2canvas'));
+                else resolve(html2canvas);
+            };
+            script.onerror = function() { reject(new Error('html2canvas')); };
+            document.head.appendChild(script);
+        }).catch(function(err) {
+            _html2canvasPromise = null;  // 次に押したときに読み込み直す
+            alert('画像保存機能を読み込めませんでした。通信状態を確認して、もう一度お試しください。');
+            throw err;
+        });
+    }
+    return _html2canvasPromise;
+}
 
-        // スクロール制限を一時解除して全体をキャプチャ
+// 表（DataTable）を、スクロール制限を一時的に外して全体を画像にする。
+function _saveTableImage(el, filename) {
+    return _withHtml2canvas().then(function(h2c) {
         var tableDiv = el.querySelector('.dash-spreadsheet-container');
         var inner = el.querySelector('.dash-spreadsheet-inner');
         var savedStyles = [];
@@ -30,7 +44,7 @@ document.addEventListener('click', function(e) {
             t.style.height = 'auto';
         });
 
-        html2canvas(el, {
+        return h2c(el, {
             backgroundColor: '#ffffff',
             useCORS: true,
             scale: 2,
@@ -38,7 +52,7 @@ document.addEventListener('click', function(e) {
             windowHeight: el.scrollHeight,
         }).then(function(canvas) {
             var link = document.createElement('a');
-            link.download = 'bond_chart.png';
+            link.download = filename;
             link.href = canvas.toDataURL('image/png');
             link.click();
         }).finally(function() {
@@ -50,6 +64,18 @@ document.addEventListener('click', function(e) {
                 s.el.style.height = s.height;
             });
         });
+    }).catch(function(err) { console.error(err); });
+}
+
+document.addEventListener('click', function(e) {
+    if (!e.target || !e.target.closest) return;
+
+    // 画像保存
+    var imgBtn = e.target.closest('#save-image-btn');
+    if (imgBtn) {
+        var el = document.getElementById('summary-table-container');
+        if (!el) return;
+        _saveTableImage(el, 'bond_chart.png');
         return;
     }
 
@@ -85,20 +111,18 @@ document.addEventListener('click', function(e) {
     if (graphImgBtn) {
         var graph = document.getElementById('bond-graph');
         if (!graph) return;
-        if (typeof html2canvas === 'undefined') {
-            alert('画像保存機能を読み込み中です。少し待ってから再度お試しください。');
-            return;
-        }
-        html2canvas(graph, {
-            backgroundColor: '#ffffff',
-            scale: 2,
-            scrollY: -window.scrollY,
-        }).then(function(canvas) {
-            var link = document.createElement('a');
-            link.download = 'bond_bonus_graph.png';
-            link.href = canvas.toDataURL('image/png');
-            link.click();
-        });
+        _withHtml2canvas().then(function(h2c) {
+            return h2c(graph, {
+                backgroundColor: '#ffffff',
+                scale: 2,
+                scrollY: -window.scrollY,
+            }).then(function(canvas) {
+                var link = document.createElement('a');
+                link.download = 'bond_bonus_graph.png';
+                link.href = canvas.toDataURL('image/png');
+                link.click();
+            });
+        }).catch(function(err) { console.error(err); });
         return;
     }
 
@@ -107,48 +131,7 @@ document.addEventListener('click', function(e) {
     if (detailImgBtn) {
         var el = document.getElementById('detail-table-container');
         if (!el) return;
-        if (typeof html2canvas === 'undefined') {
-            alert('画像保存機能を読み込み中です。少し待ってから再度お試しください。');
-            return;
-        }
-
-        var tableDiv = el.querySelector('.dash-spreadsheet-container');
-        var inner = el.querySelector('.dash-spreadsheet-inner');
-        var savedStyles = [];
-        var targets = [tableDiv, inner].filter(Boolean);
-        targets.forEach(function(t) {
-            savedStyles.push({
-                el: t,
-                maxHeight: t.style.maxHeight,
-                overflowY: t.style.overflowY,
-                overflow: t.style.overflow,
-                height: t.style.height,
-            });
-            t.style.maxHeight = 'none';
-            t.style.overflowY = 'visible';
-            t.style.overflow = 'visible';
-            t.style.height = 'auto';
-        });
-
-        html2canvas(el, {
-            backgroundColor: '#ffffff',
-            useCORS: true,
-            scale: 2,
-            scrollY: -window.scrollY,
-            windowHeight: el.scrollHeight,
-        }).then(function(canvas) {
-            var link = document.createElement('a');
-            link.download = 'bond_detail_chart.png';
-            link.href = canvas.toDataURL('image/png');
-            link.click();
-        }).finally(function() {
-            savedStyles.forEach(function(s) {
-                s.el.style.maxHeight = s.maxHeight;
-                s.el.style.overflowY = s.overflowY;
-                s.el.style.overflow = s.overflow;
-                s.el.style.height = s.height;
-            });
-        });
+        _saveTableImage(el, 'bond_detail_chart.png');
         return;
     }
 
