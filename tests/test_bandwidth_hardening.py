@@ -97,6 +97,25 @@ def test_unversioned_assets_are_not_long_cached(client):
     assert "immutable" not in response.headers.get("Cache-Control", "")
 
 
+def test_html2canvas_is_loaded_only_when_saving_an_image(client):
+    """html2canvas（約 50KB）はページで読み込まず、save_image.js が押したときに読む。"""
+    html = _index_html(client)
+    assert "html2canvas" not in html
+    assert "/assets/save_image.js" in html
+    with open(
+        os.path.join(app.config.assets_folder, "save_image.js"), encoding="utf-8"
+    ) as f:
+        assert "script.src = '/assets/html2canvas.min.js';" in f.read()
+    response = client.get("/assets/html2canvas.min.js")
+    assert response.status_code == 200
+    assert b"html2canvas" in response.get_data()[:200]
+
+
+def test_lazy_image_loader_is_on_the_page(client):
+    """data-src の画像（callbacks._student_icon の lazy）に src を付けるスクリプト。"""
+    assert "/assets/lazy_images.js" in _index_html(client)
+
+
 # ---------------------------------------------------------------------------
 # robots.txt と favicon.ico
 # ---------------------------------------------------------------------------

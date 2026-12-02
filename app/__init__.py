@@ -54,9 +54,11 @@ app = Dash(
     __name__,
     server=_server,
     assets_folder=str(_BASE_DIR / "assets"),
-    # 管理画面だけで使うスクリプト（admin_*.js）は公開ページで読み込まない
-    # （/assets/ からの配信はされる）
-    assets_ignore=r"^admin_",
+    # 次のスクリプトはページで読み込まない（/assets/ からの配信はされる）。
+    # - 管理画面だけで使うもの（admin_*.js）
+    # - 画像保存のときだけ使う html2canvas（約 50KB）。save_image.js がボタンを
+    #   押したときに読み込む
+    assets_ignore=r"^(admin_|html2canvas)",
     suppress_callback_exceptions=True,
     # JS・CSS・コールバック応答を gzip/brotli 圧縮して配信する（flask-compress）。
     # 転送量がおおむね 1/4〜1/10 になり、Render の帯域を節約できる。
