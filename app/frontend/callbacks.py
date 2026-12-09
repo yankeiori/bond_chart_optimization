@@ -188,15 +188,26 @@ def _student_icon_src(label: str) -> str | None:
     return icon_src("student", label)
 
 
-def _student_icon(label: str, size: int = 32):
-    """衣装の表示名 label の生徒画像。画像が無い衣装は None。"""
+def _student_icon(label: str, size: int = 32, lazy: bool = False):
+    """衣装の表示名 label の生徒画像。画像が無い衣装は None。
+
+    lazy=True のときは src を付けずに URL を data-src に入れ、画面に近づいてから
+    読み込ませる（assets/lazy_images.js）。全衣装を並べる一覧（絆ランク管理）で
+    使い、開いただけで数百枚を読み込まないようにする（Render の帯域対策）。
+    Dash の html.Img は loading="lazy" を渡せないので、この方法にしている。
+    """
     src = _student_icon_src(label)
     if src is None:
         return None
+    # 読み込み前でも大きさを保つよう inline-block にする（Firefox は src の無い
+    # img を幅 0 で描くことがある）
+    src_props = {"data-src": src} if lazy else {"src": src}
+    lazy_style = {"display": "inline-block"} if lazy else {}
     return html.Img(
-        src=src,
+        **src_props,
         alt="",
         style={
+            **lazy_style,
             "width": f"{size}px",
             "height": f"{size}px",
             "objectFit": "cover",
@@ -209,13 +220,15 @@ def _student_icon(label: str, size: int = 32):
     )
 
 
-def _with_student_icon(label: str, text=None, size: int = 32) -> list:
+def _with_student_icon(
+    label: str, text=None, size: int = 32, lazy: bool = False
+) -> list:
     """衣装の表示名 label の生徒画像を text（既定は label）の前に付けた children。
 
-    画像が無い衣装は text のみ。
+    画像が無い衣装は text のみ。lazy は _student_icon と同じ。
     """
     text = label if text is None else text
-    icon = _student_icon(label, size)
+    icon = _student_icon(label, size, lazy)
     return [text] if icon is None else [icon, text]
 
 
@@ -3251,8 +3264,10 @@ def _bm_rows(bond_ranks, options: list[dict]) -> list:
         rows.append(
             html.Div(
                 [
+                    # 全衣装（約 280 件）を並べるので、画像は画面に近づいてから読む
                     html.Strong(
-                        _with_student_icon(o["label"]), className="costume-name"
+                        _with_student_icon(o["label"], lazy=True),
+                        className="costume-name",
                     ),
                     dcc.Input(
                         id={"type": "bm-rank", "costume": cid},

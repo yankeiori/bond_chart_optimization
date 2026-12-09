@@ -303,6 +303,15 @@ class TestWithStudentIcon:
     def test_custom_text(self):
         assert _with_student_icon("ホシノ（水着）", "水着")[-1] == "水着"
 
+    def test_lazy_icon_has_no_src(self):
+        """lazy は src を付けず data-src に入れる（assets/lazy_images.js が付ける）。"""
+        eager, _ = _with_student_icon("ホシノ（水着）")
+        lazy, text = _with_student_icon("ホシノ（水着）", lazy=True)
+        assert getattr(lazy, "src", None) is None
+        assert lazy.to_plotly_json()["props"]["data-src"] == eager.src
+        assert lazy.style["display"] == "inline-block"
+        assert text == "ホシノ（水着）"
+
     def test_no_image(self):
         assert _with_student_icon("衣装1") == ["衣装1"]
         assert _with_student_icon("", "通常") == ["通常"]
