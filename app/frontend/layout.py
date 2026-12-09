@@ -1400,15 +1400,18 @@ def _fn_star_row(star: dict) -> html.Div:
             html.Span(label, className="fn-star"),
             html.Span(f"{star['rate'] * 100:.1f}%", className="nc-craft-rate"),
             html.Span(count, className="nc-craft-rate"),
-            html.Span(f"1個 {GAUGE[star['star']]}%", className="nc-gift-name fn-gauge"),
+            html.Span(f"1個 {star['gauge']}%", className="nc-gift-name fn-gauge"),
         ],
         className="nc-gift-row",
     )
 
 
-def fn_ranking(tier: int) -> list:
-    """tier 次の家具ノードのランキング。各ノードは★別の内訳を折りたたみで持つ。"""
-    rows = furniture_node_ranking(tier)
+def fn_ranking(tier: int, blue_zero: bool = False) -> list:
+    """tier 次の家具ノードのランキング。各ノードは★別の内訳を折りたたみで持つ。
+
+    blue_zero は ★1家具（青）のゲージ増加量を 0 として数えるか。
+    """
+    rows = furniture_node_ranking(tier, blue_zero=blue_zero)
     top = rows[0]["ev"] if rows else 0
     items = []
     for rank, row in enumerate(rows, start=1):
@@ -1452,23 +1455,68 @@ def fn_ranking(tier: int) -> list:
 def create_furniture_node_layout() -> html.Div:
     """製造の家具ノード比較ページ。
 
-    2次の家具だけが出るノード（色彩・シリーズ・各色）を、出る家具を素材として
-    追加投入したときのゲージ増加量の期待値で並べる。
+    1次・2次の家具だけが出るノード（色彩・シリーズ・各色）を、出る家具を素材として
+    追加投入したときのゲージ増加量の期待値で並べる。段の切り替えと ★1家具（青）を
+    0 として数える設定に応じて、callbacks.fn_update が fn-ranking を描く。3次で
+    家具だけが出るノードは色彩だけ（★2以上の家具）で比べる相手がないため、説明文で
+    触れるだけにする。
     """
+    third = furniture_node_ranking(3)
+    third_note = (
+        f"3次で家具だけが出るノードは色彩（{third[0]['category']}）だけで、"
+        f"期待値は {third[0]['ev']:.1f}% です（★1家具は出ません）。"
+        if len(third) == 1
+        else ""
+    )
     return page_container(
         [
             page_intro(
-                "製造の2次の家具ノードを、出る家具を素材として追加投入したときの"
+                "製造の1次・2次の家具ノードを、出る家具を素材として追加投入したときの"
                 "ゲージ増加量の期待値で比較します。",
                 f"追加投入したときのゲージ増加量は ★1家具 {GAUGE[1]}%・"
                 f"★2家具 {GAUGE[2]}%・★3家具 {GAUGE[3]}% です（攻略 Wiki"
                 "「製造」の表より）。ノードごとの★の出現率から期待値を計算"
                 "します。家具以外も出るノード（明かり・輝き・煌めき）は"
-                "含めません。",
+                "含めません。1次で出る家具ノードは色彩とシリーズだけで、"
+                "★の出現率は2次の同じノードと同じです（ノードの出現率だけが"
+                "違います）。" + third_note + "★1家具（青）を追加投入に使わない"
+                "場合は、★1家具を 0% として計算する設定にしてください。",
             ),
             panel(
-                fn_ranking(2),
-                title="2次ノード",
+                [
+                    html.Div(
+                        [
+                            dcc.RadioItems(
+                                id="fn-tier",
+                                options=[
+                                    {"label": " 1次ノード", "value": 1},
+                                    {"label": " 2次ノード", "value": 2},
+                                ],
+                                value=2,
+                                inline=True,
+                                persistence=True,
+                                persistence_type="local",
+                                className="fn-tier",
+                            ),
+                            dcc.Checklist(
+                                id="fn-blue-zero",
+                                options=[
+                                    {
+                                        "label": " ★1家具（青）を 0% として計算する",
+                                        "value": "on",
+                                    }
+                                ],
+                                value=[],
+                                persistence=True,
+                                persistence_type="local",
+                                style={"fontSize": "0.85rem"},
+                            ),
+                        ],
+                        className="fn-options",
+                    ),
+                    html.Div(id="fn-ranking"),
+                ],
+                title="家具ノード",
                 hint="行をクリックすると、★ごとの出現率と個数を表示します。",
             ),
         ]
