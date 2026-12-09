@@ -867,6 +867,18 @@ input[type="number"] {
     gap: 4px;
 }
 
+.fn-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 20px;
+    margin-bottom: 8px;
+}
+.fn-tier label {
+    margin-right: 12px;
+    cursor: pointer;
+    font-weight: bold;
+}
 .fn-node-name {
     flex: 0 1 15em;
     min-width: 0;

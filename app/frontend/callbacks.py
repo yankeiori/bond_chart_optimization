@@ -78,6 +78,7 @@ from app.frontend.layout import (
     gl_gift_class,
     gl_lookup_gifts,
     GL_TIER_ORDER,
+    fn_ranking,
 )
 
 
@@ -3200,6 +3201,21 @@ def nc_craft_exp(
         skip_low=_nc_skip_low(use_low),
     )
     return _nc_craft_result(result, weighted)
+
+
+# ======================================================================
+# 家具ノード比較ページ
+# ======================================================================
+
+
+@callback(
+    Output("fn-ranking", "children"),
+    Input("fn-tier", "value"),
+    Input("fn-blue-zero", "value"),
+)
+def fn_update(tier, blue_zero):
+    """選んだ段の家具ノードを並べる。★1家具（青）を 0 にする設定も反映する。"""
+    return fn_ranking(tier if tier in (1, 2) else 2, blue_zero=bool(blue_zero))
 
 
 # ======================================================================

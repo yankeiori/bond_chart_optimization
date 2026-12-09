@@ -38,15 +38,19 @@ def _category(tier: int, name: str) -> str:
     return "シリーズ家具"
 
 
-def furniture_node_ranking(tier: int) -> list[dict]:
+def furniture_node_ranking(tier: int, *, blue_zero: bool = False) -> list[dict]:
     """tier 次の家具ノードを、ゲージ増加量の期待値（%）の高い順に並べる。
 
     3次は個数に幅があり（★2 2〜3個、★3 1〜2個）、最小〜最大を等確率とする。
+    blue_zero=True のときは ★1以下の家具（★1 は枠が青）のゲージ増加量を 0 と
+    して数える。
     返り値の各要素:
         node: ノード名, category: 家具の分類, ev: ゲージ増加量の期待値（%）,
         appear: 段内でのノードの出現率（重みの割合）,
-        stars: [{star, rate, min, max}, ...]（★の低い順）
+        stars: [{star, rate, min, max, gauge}, ...]（★の低い順。gauge は
+        計算に使った1個あたりのゲージ増加量）
     """
+    gauge = {s: 0 if blue_zero and s <= 1 else g for s, g in GAUGE.items()}
     nodes = TIERS[tier - 1]
     total = sum(weight for _, _, weight, _ in nodes)
     rows = []
@@ -54,12 +58,10 @@ def furniture_node_ranking(tier: int) -> list[dict]:
         if node_id not in FURNITURE:
             continue
         stars = [
-            {"star": star, "rate": rate, "min": lo, "max": hi}
+            {"star": star, "rate": rate, "min": lo, "max": hi, "gauge": gauge[star]}
             for star, rate, lo, hi in FURNITURE[node_id]
         ]
-        ev = sum(
-            s["rate"] * (s["min"] + s["max"]) / 2 * GAUGE[s["star"]] for s in stars
-        )
+        ev = sum(s["rate"] * (s["min"] + s["max"]) / 2 * s["gauge"] for s in stars)
         rows.append(
             {
                 "node": name,
