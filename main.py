@@ -213,9 +213,10 @@ application.clientside_callback(
 )
 
 # --- 絆ランク管理: 生徒名・衣装名 / 設定済み による絞り込み ---
+# 行を描き直したとき（確認表の「反映」。bm_ocr_apply）も絞り込み直す（bm-row の id）。
 application.clientside_callback(
     """
-    function(query, onlySet, index, ids, rankIds, rankValues) {
+    function(query, onlySet, ids, index, rankIds, rankValues) {
         const q = (query || '').trim().toLowerCase();
         const only = (onlySet || []).indexOf('on') >= 0;
         const rankByCostume = {};
@@ -232,8 +233,8 @@ application.clientside_callback(
     Output({"type": "bm-row", "costume": ALL}, "className"),
     Input("bm-search", "value"),
     Input("bm-only-set", "value"),
+    Input({"type": "bm-row", "costume": ALL}, "id"),
     State("bm-search-index", "data"),
-    State({"type": "bm-row", "costume": ALL}, "id"),
     State({"type": "bm-rank", "costume": ALL}, "id"),
     State({"type": "bm-rank", "costume": ALL}, "value"),
 )
