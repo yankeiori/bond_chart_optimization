@@ -3339,7 +3339,7 @@ def bm_render(_n, bond_ranks):
     """保存データを読んで全衣装の行を描画する（ページ表示時に1回）。
 
     入力値の保存は bm_save_edits が行う。入力のたびに行を再生成すると
-    フォーカスを失うため、描画はここだけで行う。あわせて、スクリーンショット
+    フォーカスを失うため、描画はここと確認表の「反映」(bm_ocr_apply) だけで行う。あわせて、スクリーンショット
     読み取りと画像保存で使う衣装の [[衣装ID, 表示名, 生徒画像の URL], ...] を返す
     （生徒画像の無い衣装は URL が None で、読み取りでは名前だけで照合する）。
     """
@@ -3367,11 +3367,16 @@ def bm_save_edits(rank_values, rank_ids, bond_ranks):
         bond_ranks,
         {rid["costume"]: v for v, rid in zip(rank_values, rank_ids)},
     )
-    total = sum(e["rank"] for e in saved["costumes"])
-    count = f"設定済み {len(saved['costumes'])} / {len(rank_ids)} 衣装・合計絆ランク {total}"
+    count = _bm_count_text(saved, len(rank_ids))
     if saved["costumes"] == normalize_bond_ranks(bond_ranks):
         return no_update, count
     return saved, count
+
+
+def _bm_count_text(saved, n_rows: int) -> str:
+    """一覧の上の「設定済み N / M 衣装・合計絆ランク T」。"""
+    total = sum(e["rank"] for e in saved["costumes"])
+    return f"設定済み {len(saved['costumes'])} / {n_rows} 衣装・合計絆ランク {total}"
 
 
 def _fmt_stat(value) -> str:
@@ -3856,8 +3861,16 @@ def _bm_ocr_apply(ocr_values, ocr_ids, rank_values, rank_ids):
     return ranks, sum(cid in old for cid in new)
 
 
+# 一覧の入力欄 (bm-rank) を ALL の Output にしないこと。入力欄の値を Input にする
+# コールバック（main.py の並び替え・赤枠は ALL、0 を空欄に戻すのは MATCH）があるので、
+# 入力欄を全部書き換えると Dash の処理が 衣装数の 2 乗 に膨らみ、衣装が 300 近いと
+# ページが数十秒固まる（確認表を出したときも、この Output の後続を辿るだけで数秒固まる）。
+# そこで行を描き直し（ページを開いたときの bm_render と同じ）、保存データも
+# bm_save_edits と同じ規則でここで更新する。
 @callback(
-    Output({"type": "bm-rank", "costume": ALL}, "value"),
+    Output("bm-container", "children", allow_duplicate=True),
+    Output("bond-ranks", "data", allow_duplicate=True),
+    Output("bm-count", "children", allow_duplicate=True),
     Output("bm-ocr-status", "children", allow_duplicate=True),
     Output("bm-ocr-preview", "children", allow_duplicate=True),
     Input("bm-ocr-apply-btn", "n_clicks"),
@@ -3865,15 +3878,18 @@ def _bm_ocr_apply(ocr_values, ocr_ids, rank_values, rank_ids):
     State({"type": "bm-ocr-rank", "costume": ALL}, "id"),
     State({"type": "bm-rank", "costume": ALL}, "value"),
     State({"type": "bm-rank", "costume": ALL}, "id"),
+    State("bond-ranks", "data"),
     prevent_initial_call=True,
 )
-def bm_ocr_apply(n_clicks, ocr_values, ocr_ids, rank_values, rank_ids):
-    """確認表の絆ランクを一覧に反映する（保存は bm_save_edits が行う）。"""
+def bm_ocr_apply(n_clicks, ocr_values, ocr_ids, rank_values, rank_ids, bond_ranks):
+    """確認表の絆ランクを一覧に反映して保存する（一覧の行は描き直す）。"""
     if not n_clicks or not rank_ids:
         raise PreventUpdate
     ranks, n = _bm_ocr_apply(ocr_values, ocr_ids, rank_values, rank_ids)
     if n == 0:
         return (
+            no_update,
+            no_update,
             no_update,
             html.Span(
                 "反映できる衣装がありません（絆ランクが空欄・範囲外の衣装は反映しません）。",
@@ -3881,8 +3897,13 @@ def bm_ocr_apply(n_clicks, ocr_values, ocr_ids, rank_values, rank_ids):
             ),
             no_update,
         )
+    saved = apply_page_edits(
+        bond_ranks, {rid["costume"]: v for v, rid in zip(ranks, rank_ids)}
+    )
     return (
-        ranks,
+        _bm_rows(saved, get_costume_options()),
+        saved,
+        _bm_count_text(saved, len(rank_ids)),
         html.Span(f"{n} 衣装の絆ランクを反映しました。", style={"color": "#27ae60"}),
         [],
     )

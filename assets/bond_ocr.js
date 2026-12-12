@@ -14,6 +14,13 @@
  * 扱い、DOM に依存しない（Node でも動かせる）。
  */
 
+// Dash が先に読み込む Babel の polyfill (core-js) のせいで、このページでは Math.min などを
+// 呼ぶたびに 10 倍ほど遅い（読み取りが 3 倍遅くなっていた）。読み取りの内側のループで
+// 多く呼ぶので、関数を変数に取っておいて使う（Math.xxx と書かないこと）。
+var _bondOcr_abs = Math.abs, _bondOcr_ceil = Math.ceil, _bondOcr_floor = Math.floor,
+    _bondOcr_log = Math.log, _bondOcr_max = Math.max, _bondOcr_min = Math.min,
+    _bondOcr_round = Math.round;
+
 /* ------------------------------------------------------------------ */
 /*  定数（ハートの幅 = 1 とした比。1749x984 のスクリーンショットで計測）     */
 /* ------------------------------------------------------------------ */
@@ -317,8 +324,8 @@ function _bondOcr_components(mask, w, h, minSize) {
 /** (x0..x1, y0..y1) の平均輝度。 */
 function _bondOcr_meanLuma(img, x0, y0, x1, y1) {
     var d = img.data, sum = 0, n = 0;
-    x0 = Math.max(0, Math.round(x0)); x1 = Math.min(img.width - 1, Math.round(x1));
-    y0 = Math.max(0, Math.round(y0)); y1 = Math.min(img.height - 1, Math.round(y1));
+    x0 = _bondOcr_max(0, _bondOcr_round(x0)); x1 = _bondOcr_min(img.width - 1, _bondOcr_round(x1));
+    y0 = _bondOcr_max(0, _bondOcr_round(y0)); y1 = _bondOcr_min(img.height - 1, _bondOcr_round(y1));
     for (var y = y0; y <= y1; y++) {
         for (var x = x0; x <= x1; x++) {
             var o = (y * img.width + x) * 4;
@@ -356,10 +363,10 @@ function _bondOcr_findHearts(img) {
         .sort(function (a, b) { return a - b; });
     var unit = widths[(widths.length - 1) >> 1];
     var hearts = cands.filter(function (c) {
-        return Math.abs(c.x1 - c.x0 + 1 - unit) <= 0.15 * unit;
+        return _bondOcr_abs(c.x1 - c.x0 + 1 - unit) <= 0.15 * unit;
     });
     hearts.sort(function (a, b) {
-        return Math.abs(a.y0 - b.y0) > unit ? a.y0 - b.y0 : a.x0 - b.x0;
+        return _bondOcr_abs(a.y0 - b.y0) > unit ? a.y0 - b.y0 : a.x0 - b.x0;
     });
     return { hearts: hearts, unit: unit };
 }
@@ -372,11 +379,11 @@ function _bondOcr_findHearts(img) {
 function _bondOcr_resample(img, left, top, width, height, ow, oh) {
     var d = img.data, out = new Float32Array(ow * oh * 3);
     for (var oy = 0; oy < oh; oy++) {
-        var sy0 = Math.max(0, Math.floor(top + oy * height / oh));
-        var sy1 = Math.min(img.height, Math.max(sy0 + 1, Math.floor(top + (oy + 1) * height / oh)));
+        var sy0 = _bondOcr_max(0, _bondOcr_floor(top + oy * height / oh));
+        var sy1 = _bondOcr_min(img.height, _bondOcr_max(sy0 + 1, _bondOcr_floor(top + (oy + 1) * height / oh)));
         for (var ox = 0; ox < ow; ox++) {
-            var sx0 = Math.max(0, Math.floor(left + ox * width / ow));
-            var sx1 = Math.min(img.width, Math.max(sx0 + 1, Math.floor(left + (ox + 1) * width / ow)));
+            var sx0 = _bondOcr_max(0, _bondOcr_floor(left + ox * width / ow));
+            var sx1 = _bondOcr_min(img.width, _bondOcr_max(sx0 + 1, _bondOcr_floor(left + (ox + 1) * width / ow)));
             var r = 0, g = 0, b = 0, n = 0;
             for (var y = sy0; y < sy1; y++) {
                 for (var x = sx0; x < sx1; x++) {
@@ -417,14 +424,20 @@ function _bondOcr_iconFeature(img) {
         _bondOcr_MATCH_W, _bondOcr_MATCH_H);
 }
 
-function _bondOcr_distance(a, b) {
-    var mask = _bondOcr_MATCH_MASK, sum = 0;
+/**
+ * 照合用に縮めた画像どうしの平均二乗誤差。limit を渡すと、limit を超えるときは
+ * Infinity を返す（足していく値は負にならないので、超えると分かった時点で打ち切る）。
+ */
+function _bondOcr_distance(a, b, limit) {
+    var mask = _bondOcr_MATCH_MASK, sum = 0, norm = mask.length * 3;
+    if (limit === undefined) limit = Infinity;
     for (var i = 0; i < mask.length; i++) {
         var k = mask[i] * 3;
         var dr = a[k] - b[k], dg = a[k + 1] - b[k + 1], db = a[k + 2] - b[k + 2];
         sum += dr * dr + dg * dg + db * db;
+        if ((i & 31) === 31 && sum / norm > limit) return Infinity;
     }
-    return sum / (mask.length * 3);
+    return sum / norm > limit ? Infinity : sum / norm;
 }
 
 /** カードの立ち絵の矩形。画像からはみ出すカードは null。 */
@@ -460,8 +473,11 @@ function _bondOcr_matchArt(img, rect, refs) {
     }
     var best = null, bestDist = Infinity, second = null, secondDist = Infinity;
     refs.forEach(function (ref) {
+        // 2 位より遠いと分かった時点で打ち切る（1 位・2 位とその距離は打ち切らないときと同じ）
         var dist = Infinity;
-        crops.forEach(function (c) { dist = Math.min(dist, _bondOcr_distance(c, ref.feature)); });
+        crops.forEach(function (c) {
+            dist = _bondOcr_min(dist, _bondOcr_distance(c, ref.feature, _bondOcr_min(dist, secondDist)));
+        });
         if (dist < bestDist) {
             second = best;
             secondDist = bestDist;
@@ -472,12 +488,12 @@ function _bondOcr_matchArt(img, rect, refs) {
             secondDist = dist;
         }
     });
-    return { ref: best, second: second, dist: bestDist, ratio: secondDist / Math.max(bestDist, 1) };
+    return { ref: best, second: second, dist: bestDist, ratio: secondDist / _bondOcr_max(bestDist, 1) };
 }
 
 /** 画素の白さ (0〜1)。ランク帯の暗い色が 0、数字の白が 1。 */
 function _bondOcr_whiteness(d, o) {
-    var v = (Math.min(d[o], d[o + 1], d[o + 2]) - 80) / 140;
+    var v = (_bondOcr_min(d[o], d[o + 1], d[o + 2]) - 80) / 140;
     return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
@@ -488,15 +504,15 @@ function _bondOcr_whiteness(d, o) {
 function _bondOcr_glyph(img, box) {
     var gw = _bondOcr_GLYPH_W, gh = _bondOcr_GLYPH_H;
     var cw = box.x1 - box.x0 + 1, ch = box.y1 - box.y0 + 1;
-    var w = Math.max(1, Math.min(gw, Math.round(cw * gh / ch)));
+    var w = _bondOcr_max(1, _bondOcr_min(gw, _bondOcr_round(cw * gh / ch)));
     var off = (gw - w) >> 1;
     var out = new Float32Array(gw * gh);
     for (var gy = 0; gy < gh; gy++) {
-        var sy0 = box.y0 + Math.floor(gy * ch / gh);
-        var sy1 = Math.max(sy0 + 1, box.y0 + Math.floor((gy + 1) * ch / gh));
+        var sy0 = box.y0 + _bondOcr_floor(gy * ch / gh);
+        var sy1 = _bondOcr_max(sy0 + 1, box.y0 + _bondOcr_floor((gy + 1) * ch / gh));
         for (var gx = 0; gx < w; gx++) {
-            var sx0 = box.x0 + Math.floor(gx * cw / w);
-            var sx1 = Math.max(sx0 + 1, box.x0 + Math.floor((gx + 1) * cw / w));
+            var sx0 = box.x0 + _bondOcr_floor(gx * cw / w);
+            var sx1 = _bondOcr_max(sx0 + 1, box.x0 + _bondOcr_floor((gx + 1) * cw / w));
             var sum = 0, n = 0;
             for (var y = sy0; y < sy1; y++) {
                 for (var x = sx0; x < sx1; x++) {
@@ -554,7 +570,7 @@ function _bondOcr_classifyGlyph(glyph) {
         var best = null, bestDiff = Infinity;
         d.variants.forEach(function (t) {
             var diff = 0;
-            for (var i = 0; i < n; i++) diff += Math.abs(t[i] - glyph[i]);
+            for (var i = 0; i < n; i++) diff += _bondOcr_abs(t[i] - glyph[i]);
             if (diff < bestDiff) { bestDiff = diff; best = t; }
         });
         return { digit: d.digit, diff: bestDiff, template: best };
@@ -563,15 +579,15 @@ function _bondOcr_classifyGlyph(glyph) {
     var dA = 0, dB = 0, size = 0;
     for (var i = 0; i < n; i++) {
         if (a.template[i] === b.template[i]) continue;
-        dA += Math.abs(a.template[i] - glyph[i]);
-        dB += Math.abs(b.template[i] - glyph[i]);
+        dA += _bondOcr_abs(a.template[i] - glyph[i]);
+        dB += _bondOcr_abs(b.template[i] - glyph[i]);
         size++;
     }
     var win = dB < dA ? b : a;
     return {
         digit: win.digit,
         diff: win.diff / n,
-        margin: size ? Math.abs(dA - dB) / size : 0,
+        margin: size ? _bondOcr_abs(dA - dB) / size : 0,
     };
 }
 
@@ -583,7 +599,7 @@ function _bondOcr_splitWide(box, mask, mw, mx, my) {
     var cw = box.x1 - box.x0 + 1, ch = box.y1 - box.y0 + 1;
     if (cw <= 0.85 * ch) return [box];
     var cut = -1, least = Infinity;
-    for (var x = box.x0 + Math.round(0.3 * cw); x <= box.x0 + Math.round(0.7 * cw); x++) {
+    for (var x = box.x0 + _bondOcr_round(0.3 * cw); x <= box.x0 + _bondOcr_round(0.7 * cw); x++) {
         var on = 0;
         for (var y = box.y0; y <= box.y1; y++) on += mask[(y - my) * mw + x - mx];
         if (on < least) { least = on; cut = x; }
@@ -597,10 +613,10 @@ function _bondOcr_splitWide(box, mask, mw, mx, my) {
 /** ハートの右にある数字の矩形（画像の座標、左から順）。 */
 function _bondOcr_digitBoxes(img, heart, unit) {
     var x0 = heart.x1 + 1;
-    var x1 = Math.min(img.width, Math.round(heart.x0 + 3.2 * unit));
-    var y0 = Math.max(0, Math.round(heart.y0 - 0.4 * unit));
-    var y1 = Math.min(img.height, Math.round(heart.y1 + 0.4 * unit));
-    var mw = Math.max(0, x1 - x0), mh = Math.max(0, y1 - y0);
+    var x1 = _bondOcr_min(img.width, _bondOcr_round(heart.x0 + 3.2 * unit));
+    var y0 = _bondOcr_max(0, _bondOcr_round(heart.y0 - 0.4 * unit));
+    var y1 = _bondOcr_min(img.height, _bondOcr_round(heart.y1 + 0.4 * unit));
+    var mw = _bondOcr_max(0, x1 - x0), mh = _bondOcr_max(0, y1 - y0);
     var mask = new Uint8Array(mw * mh);
     for (var y = 0; y < mh; y++) {
         for (var x = 0; x < mw; x++) {
@@ -608,11 +624,11 @@ function _bondOcr_digitBoxes(img, heart, unit) {
         }
     }
     var hcy = (heart.y0 + heart.y1) / 2 - y0;
-    var comps = _bondOcr_components(mask, mw, mh, Math.round(0.03 * unit * unit))
+    var comps = _bondOcr_components(mask, mw, mh, _bondOcr_round(0.03 * unit * unit))
         .filter(function (c) {
             var ch = c.y1 - c.y0 + 1;
             return ch >= 0.55 * unit && ch <= 0.9 * unit
-                && Math.abs((c.y0 + c.y1) / 2 - hcy) < 0.25 * unit;
+                && _bondOcr_abs((c.y0 + c.y1) / 2 - hcy) < 0.25 * unit;
         })
         .sort(function (a, b) { return a.x0 - b.x0; });
     // ハートの直後から続く数字だけ（間が空いたら終わり）。1 桁目がハートから
@@ -660,10 +676,10 @@ function _bondOcr_readRank(img, heart, unit) {
  * 黄色い下線を拾わないよう、明るさは RGB の最大値で測る。
  */
 function _bondOcr_nameMask(img, heart, unit, art) {
-    var x0 = Math.max(0, Math.round(art.left - 0.6 * unit));
-    var x1 = Math.min(img.width, Math.round(art.left + art.width + 0.6 * unit));
-    var y0 = Math.round(heart.y1 + 0.6 * unit);
-    var y1 = Math.min(img.height, Math.round(heart.y1 + 2.4 * unit));
+    var x0 = _bondOcr_max(0, _bondOcr_round(art.left - 0.6 * unit));
+    var x1 = _bondOcr_min(img.width, _bondOcr_round(art.left + art.width + 0.6 * unit));
+    var y0 = _bondOcr_round(heart.y1 + 0.6 * unit);
+    var y1 = _bondOcr_min(img.height, _bondOcr_round(heart.y1 + 2.4 * unit));
     var w = x1 - x0, h = y1 - y0, d = img.data;
     if (w <= 0 || h <= 0) return null;
     var rows = [], top = -1;
@@ -671,16 +687,16 @@ function _bondOcr_nameMask(img, heart, unit, art) {
         var row = new Float32Array(w);
         for (var x = 0; x < w; x++) {
             var o = ((y + y0) * img.width + x + x0) * 4;
-            row[x] = Math.max(d[o], d[o + 1], d[o + 2]);
+            row[x] = _bondOcr_max(d[o], d[o + 1], d[o + 2]);
         }
         var sorted = Array.prototype.slice.call(row).sort(function (a, b) { return a - b; });
-        var bg = sorted[Math.floor(0.7 * w)];
-        rows.push({ v: row, bg: bg, c: bg - sorted[Math.floor(0.01 * w)] });
+        var bg = sorted[_bondOcr_floor(0.7 * w)];
+        rows.push({ v: row, bg: bg, c: bg - sorted[_bondOcr_floor(0.01 * w)] });
         if (top < 0 && rows[y].c >= 40) top = y;
     }
     if (top < 0) return null;
     var m = new Float32Array(w * h);
-    var bottom = Math.min(h, top + Math.round(1.08 * _bondOcr_PAREN_H * unit));
+    var bottom = _bondOcr_min(h, top + _bondOcr_round(1.08 * _bondOcr_PAREN_H * unit));
     for (var y = top; y < bottom; y++) {
         var r = rows[y];
         if (r.c < 8) continue;
@@ -703,7 +719,7 @@ function _bondOcr_eraseDashes(m, w, h, unit) {
     });
     dots.forEach(function (a) {
         var cy = (a.y0 + a.y1) / 2;
-        var same = dots.filter(function (b) { return Math.abs((b.y0 + b.y1) / 2 - cy) <= 0.04 * unit; });
+        var same = dots.filter(function (b) { return _bondOcr_abs((b.y0 + b.y1) / 2 - cy) <= 0.04 * unit; });
         if (same.length < 6) return;
         for (var y = a.y0; y <= a.y1; y++) {
             for (var x = a.x0; x <= a.x1; x++) m[y * w + x] = 0;
@@ -732,13 +748,13 @@ function _bondOcr_textBox(g, gap) {
     if (!runs.length) return null;
     var c = g.w / 2, run = null, best = Infinity;
     runs.forEach(function (r) {
-        var dist = r[0] <= c && c <= r[1] ? 0 : Math.min(Math.abs(r[0] - c), Math.abs(r[1] - c));
+        var dist = r[0] <= c && c <= r[1] ? 0 : _bondOcr_min(_bondOcr_abs(r[0] - c), _bondOcr_abs(r[1] - c));
         if (dist < best) { best = dist; run = r; }
     });
     var y0 = g.h, y1 = -1;
     for (var y = 0; y < g.h; y++) {
         for (var x = run[0]; x <= run[1]; x++) {
-            if (g.m[y * g.w + x] > 0.5) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+            if (g.m[y * g.w + x] > 0.5) { y0 = _bondOcr_min(y0, y); y1 = _bondOcr_max(y1, y); }
         }
     }
     return { x0: run[0], x1: run[1], y0: y0, y1: y1 };
@@ -748,11 +764,11 @@ function _bondOcr_textBox(g, gap) {
 function _bondOcr_nameFeature(g, left, top, width, height, ow, oh) {
     var a = new Float32Array(ow * oh), out = new Float32Array(ow * oh);
     for (var y = 0; y < oh; y++) {
-        var sy0 = top + Math.floor(y * height / oh);
-        var sy1 = Math.max(sy0 + 1, top + Math.floor((y + 1) * height / oh));
+        var sy0 = top + _bondOcr_floor(y * height / oh);
+        var sy1 = _bondOcr_max(sy0 + 1, top + _bondOcr_floor((y + 1) * height / oh));
         for (var x = 0; x < ow; x++) {
-            var sx0 = left + Math.floor(x * width / ow);
-            var sx1 = Math.max(sx0 + 1, left + Math.floor((x + 1) * width / ow));
+            var sx0 = left + _bondOcr_floor(x * width / ow);
+            var sx1 = _bondOcr_max(sx0 + 1, left + _bondOcr_floor((x + 1) * width / ow));
             var sum = 0, n = 0;
             for (var yy = sy0; yy < sy1; yy++) {
                 for (var xx = sx0; xx < sx1; xx++) {
@@ -792,7 +808,7 @@ function _bondOcr_readName(img, heart, unit, art) {
     var k = _bondOcr_NAME_H / (_bondOcr_PAREN_H * unit);
     var bw = box.x1 - box.x0 + 1, bh = box.y1 - box.y0 + 1;
     var f = _bondOcr_nameFeature(g, box.x0, box.y0, bw, bh,
-        Math.max(4, Math.round(bw * k)), Math.max(4, Math.round(bh * k)));
+        _bondOcr_max(4, _bondOcr_round(bw * k)), _bondOcr_max(4, _bondOcr_round(bh * k)));
     f.maxed = bw >= _bondOcr_MAX_NAME_W * unit;
     return f;
 }
@@ -804,50 +820,72 @@ function _bondOcr_readName(img, heart, unit, art) {
 function _bondOcr_renderedFeature(r, oh) {
     var k = _bondOcr_NAME_H / r.parenH, bw = r.box.x1 - r.box.x0 + 1;
     return _bondOcr_nameFeature(r.g, r.box.x0, r.box.y0, bw, oh / k,
-        Math.max(4, Math.round(bw * k)), oh);
+        _bondOcr_max(4, _bondOcr_round(bw * k)), oh);
 }
 
 /**
  * 名前の特徴どうしの距離（列を伸縮して揃える DTW。フォントによる文字幅・
  * かっこの間隔の違いを吸収する）に、幅の比の罰を足したもの。
+ * limit を渡すと、距離が limit を超えるときは Infinity を返す（超えると分かった時点で
+ * 打ち切る。DTW の値は行を進めても減らないので、行の最小値に幅の罰を足したものは距離の下限）。
  */
-function _bondOcr_nameDistance(p, q) {
+function _bondOcr_nameDistance(p, q, limit) {
     var n = p.w, m = q.w, h = p.h;
+    var ratio = _bondOcr_log(n / m);
+    if (ratio < 0 && p.maxed) ratio = 0;
+    var penalty = _bondOcr_NAME_WIDTH_W * _bondOcr_abs(ratio), norm = (n + m) * h;
+    if (limit === undefined) limit = Infinity;
+    if (penalty > limit) return Infinity;
     var prev = new Float64Array(m + 1).fill(Infinity), cur = new Float64Array(m + 1);
-    var band = Math.max(3, Math.round(0.3 * Math.max(n, m)));
+    var band = _bondOcr_max(3, _bondOcr_round(0.3 * _bondOcr_max(n, m)));
     prev[0] = 0;
     for (var i = 1; i <= n; i++) {
         cur.fill(Infinity);
-        var jc = Math.round(i * m / n);
-        for (var j = Math.max(1, jc - band); j <= Math.min(m, jc + band); j++) {
+        var jc = _bondOcr_round(i * m / n), low = Infinity;
+        for (var j = _bondOcr_max(1, jc - band); j <= _bondOcr_min(m, jc + band); j++) {
             var d = 0;
-            for (var y = 0; y < h; y++) d += Math.abs(p.a[y * n + i - 1] - q.a[y * m + j - 1]);
-            cur[j] = d + Math.min(prev[j - 1], prev[j], cur[j - 1]);
+            for (var y = 0; y < h; y++) d += _bondOcr_abs(p.a[y * n + i - 1] - q.a[y * m + j - 1]);
+            cur[j] = d + _bondOcr_min(prev[j - 1], prev[j], cur[j - 1]);
+            if (cur[j] < low) low = cur[j];
         }
+        if (low / norm + penalty > limit) return Infinity;
         var t = prev; prev = cur; cur = t;
     }
-    var ratio = Math.log(n / m);
-    if (ratio < 0 && p.maxed) ratio = 0;
-    return prev[m] / ((n + m) * h) + _bondOcr_NAME_WIDTH_W * Math.abs(ratio);
+    var dist = prev[m] / norm + penalty;
+    return dist > limit ? Infinity : dist;
 }
 
 /**
  * 名前の距離 {衣装ID: 距離} と最小の衣装。names は [{id, label, rendered}]。
+ * must（衣装 ID の配列）を渡すと、距離を求めるのは must と最小の衣装だけにして、
+ * ほかの衣装は最小にならないと分かった時点で打ち切る（dist に入れない。
+ * 1 コマの読み取りの大半がここなので）。最小の衣装は打ち切らないときと同じ。
  * 同じ高さの描いた名前の特徴は cache に作り置きする。
  */
-function _bondOcr_nameDistances(name, names, cache) {
+function _bondOcr_nameDistances(name, names, cache, must) {
     var feats = cache[name.h];
     if (!feats) {
         feats = cache[name.h] = names.map(function (n) {
             return _bondOcr_renderedFeature(n.rendered, name.h);
         });
     }
-    var dist = {}, best = null;
+    var dist = {}, best = -1, bestDist = Infinity;
+    var measure = function (i, limit) {
+        var d = _bondOcr_nameDistance(name, feats[i], limit);
+        if (d === Infinity && limit !== Infinity) return;  // 打ち切った（最小ではない）
+        dist[names[i].id] = d;
+        // 同じ距離なら names の前の衣装（打ち切らないときと同じ）
+        if (best < 0 || d < bestDist || (d === bestDist && i < best)) {
+            best = i;
+            bestDist = d;
+        }
+    };
+    var first = must ? must.filter(function (id) { return id !== undefined && id !== null; }) : [];
+    names.forEach(function (n, i) { if (first.indexOf(n.id) >= 0) measure(i, Infinity); });
     names.forEach(function (n, i) {
-        dist[n.id] = _bondOcr_nameDistance(name, feats[i]);
-        if (!best || dist[n.id] < dist[best.id]) best = n;
+        if (first.indexOf(n.id) < 0) measure(i, must ? bestDist : Infinity);
     });
-    return { dist: dist, best: best };
+    return { dist: dist, best: names[best] || null };
 }
 
 /**
@@ -886,19 +924,42 @@ function _bondOcr_decide(m, artUncertain, nd) {
  * Returns {cards: [{costume_id, label, rank, uncertain, name?, named?, rect: 立ち絵の矩形}],
  * partial: はみ出して読まなかったカード数}。name は名前が衣装と食い違ったときの最も近い名前、
  * named は名前まで読めて衣装と合ったカード（ランク帯も名前も画面に収まっている）。
+ * cache は描いた名前の特徴の作り置き（_bondOcr_nameDistances。同じ大きさの画像を
+ * 続けて読むときに渡すと速い）。
  */
-function _bondOcr_readImage(img, refs, names) {
-    var found = _bondOcr_findHearts(img), cards = [], partial = 0, cache = {};
-    found.hearts.forEach(function (heart) {
+function _bondOcr_readImage(img, refs, names, cache) {
+    var steps = _bondOcr_readSteps(img, refs, names, cache), step;
+    while (!(step = steps.next()).done) { /* カードを 1 枚ずつ読む */ }
+    return step.value;
+}
+
+/**
+ * _bondOcr_readImage と同じだが、カードを 1 枚読むごとにブラウザへ処理を返す
+ * （1 枚の画像に数百 ms かかり、そのままだと読み取り中にページが固まる）。
+ */
+async function _bondOcr_readImageAsync(img, refs, names, cache) {
+    var steps = _bondOcr_readSteps(img, refs, names, cache), step;
+    while (!(step = steps.next()).done) await _bondOcr_yield();
+    return step.value;
+}
+
+/** _bondOcr_readImage の本体。カードを 1 枚読むごとに yield し、結果を return する。 */
+function* _bondOcr_readSteps(img, refs, names, cache) {
+    var found = _bondOcr_findHearts(img), cards = [], partial = 0;
+    cache = cache || {};
+    for (var k = 0; k < found.hearts.length; k++) {
+        yield;
+        var heart = found.hearts[k];
         var rect = _bondOcr_artRect(img, heart, found.unit);
-        if (!rect) { partial++; return; }
+        if (!rect) { partial++; continue; }
         var m = _bondOcr_matchArt(img, rect, refs);
         var r = _bondOcr_readRank(img, heart, found.unit);
-        if (!m.ref) return;
+        if (!m.ref) continue;
         var name = names && names.length && _bondOcr_readName(img, heart, found.unit, rect);
         var pick = _bondOcr_decide(m,
             m.dist > _bondOcr_MAX_DIST || m.ratio < _bondOcr_MIN_RATIO,
-            name ? _bondOcr_nameDistances(name, names, cache) : null);
+            name ? _bondOcr_nameDistances(name, names, cache,
+                [m.ref.id, m.second && m.second.id]) : null);
         var card = {
             costume_id: pick.id,
             label: pick.label,
@@ -909,8 +970,31 @@ function _bondOcr_readImage(img, refs, names) {
         if (pick.name) card.name = pick.name;
         else if (name) card.named = true;  // 名前まで写っていて衣装と合う
         cards.push(card);
-    });
+    }
     return { cards: cards, partial: partial };
+}
+
+// _bondOcr_yield で使う MessageChannel（初めて使うときに作る）。
+var _bondOcr_channel = null;
+
+/**
+ * ブラウザへ処理を返す（溜まった入力・描画を先に済ませてもらう）。setTimeout と
+ * 違って待たされず、裏のタブでも遅くならない。DOM の無いところ（Node）では setTimeout。
+ */
+function _bondOcr_yield() {
+    return new Promise(function (resolve) {
+        if (typeof document === "undefined" || typeof MessageChannel === "undefined") {
+            setTimeout(resolve, 0);
+            return;
+        }
+        if (!_bondOcr_channel) {
+            var channel = new MessageChannel(), queue = [];
+            channel.port1.onmessage = function () { queue.shift()(); };
+            _bondOcr_channel = { port: channel.port2, queue: queue };
+        }
+        _bondOcr_channel.queue.push(resolve);
+        _bondOcr_channel.port.postMessage(null);
+    });
 }
 
 /* ------------------------------------------------------------------ */
@@ -984,7 +1068,7 @@ async function _bondOcr_scanVideo(duration, readAt, onProgress) {
     var times = [];
     for (var t = 0; t < duration; t += _bondOcr_VIDEO_STEP) times.push(t);
     // 最後のコマ（一覧の最後まで送って止めたところ）
-    var end = Math.max(0, duration - 0.05);
+    var end = _bondOcr_max(0, duration - 0.05);
     if (end - times[times.length - 1] >= _bondOcr_VIDEO_MIN_DT) times.push(end);
     var from = 0;
     for (var k = 0; k < times.length; k++) {
@@ -1018,13 +1102,13 @@ function _bondOcr_videoShift(a, b) {
     a.cards.forEach(function (c) { if (c.named) pos[c.costume_id] = c.rect; });
     b.cards.forEach(function (c) {
         var r = c.named && pos[c.costume_id];
-        if (r && Math.abs(r.left - c.rect.left) <= _bondOcr_TRACK_TOL * r.width) {
+        if (r && _bondOcr_abs(r.left - c.rect.left) <= _bondOcr_TRACK_TOL * r.width) {
             diffs.push(c.rect.top - r.top);
         }
     });
     if (!diffs.length) return null;
     diffs.sort(function (x, y) { return x - y; });
-    return diffs[Math.floor(diffs.length / 2)];
+    return diffs[_bondOcr_floor(diffs.length / 2)];
 }
 
 /**
@@ -1039,8 +1123,8 @@ function _bondOcr_videoTracks(frames) {
             var track = null;
             if (shift !== null && prev) {
                 prev.items.forEach(function (p) {
-                    if (Math.abs(p.card.rect.left - c.rect.left) <= _bondOcr_TRACK_TOL * c.rect.width
-                        && Math.abs(p.card.rect.top + shift - c.rect.top) <= _bondOcr_TRACK_TOL * c.rect.height) {
+                    if (_bondOcr_abs(p.card.rect.left - c.rect.left) <= _bondOcr_TRACK_TOL * c.rect.width
+                        && _bondOcr_abs(p.card.rect.top + shift - c.rect.top) <= _bondOcr_TRACK_TOL * c.rect.height) {
                         track = p.track;
                     }
                 });
@@ -1096,7 +1180,7 @@ function _bondOcr_mergeVideo(frames) {
         } else {
             var sorted = track.filter(function (c) { return !c.name; })
                 .sort(function (a, b) { return a.rect.top - b.rect.top; });
-            var middle = sorted.slice(Math.floor(sorted.length / 4), Math.ceil(sorted.length * 3 / 4));
+            var middle = sorted.slice(_bondOcr_floor(sorted.length / 4), _bondOcr_ceil(sorted.length * 3 / 4));
             var count = {}, top = null;
             middle.forEach(function (c) {
                 count[c.costume_id] = (count[c.costume_id] || 0) + 1;
@@ -1171,7 +1255,7 @@ function _bondOcr_remainingReads(jobs) {
         var pace = 1 / _bondOcr_VIDEO_STEP + _bondOcr_VIDEO_EXTRA_READS / j.duration;
         var history = j.history || [];
         if (done > 0 && history.length) {
-            var span = Math.max(_bondOcr_PACE_SPAN, _bondOcr_PACE_MIN_SEC / j.duration);
+            var span = _bondOcr_max(_bondOcr_PACE_SPAN, _bondOcr_PACE_MIN_SEC / j.duration);
             var since = history[0];
             for (var i = history.length - 1; i >= 0; i--) {
                 if (history[i][0] <= done - span) {
@@ -1180,7 +1264,7 @@ function _bondOcr_remainingReads(jobs) {
                 }
             }
             if (done > since[0]) {
-                var w = Math.min(1, done / _bondOcr_PACE_WARMUP);
+                var w = _bondOcr_min(1, done / _bondOcr_PACE_WARMUP);
                 var recent = (reads - since[1]) / ((done - since[0]) * j.duration);
                 pace = w * recent + (1 - w) * pace;
             }
@@ -1205,9 +1289,9 @@ function _bondOcr_progressInfo(jobs, reads, elapsed) {
 function _bondOcr_formatEta(seconds) {
     if (seconds === null || !isFinite(seconds)) return "残り時間を計算中";
     if (seconds < 10) return "まもなく完了";
-    var s5 = Math.ceil(seconds / 5) * 5;
+    var s5 = _bondOcr_ceil(seconds / 5) * 5;
     if (s5 < 60) return "残り約 " + s5 + " 秒";
-    var m = Math.floor(seconds / 60), s = Math.round((seconds - m * 60) / 10) * 10;
+    var m = _bondOcr_floor(seconds / 60), s = _bondOcr_round((seconds - m * 60) / 10) * 10;
     if (s === 60) {
         m++;
         s = 0;
@@ -1220,7 +1304,7 @@ function _bondOcr_formatEta(seconds) {
  * text の下に進み具合のバー（fraction: 0〜1）を出す。
  */
 function _bondOcr_progressView(text, fraction) {
-    var pct = isFinite(fraction) ? Math.round(Math.max(0, Math.min(1, fraction)) * 100) : 0;
+    var pct = isFinite(fraction) ? _bondOcr_round(_bondOcr_max(0, _bondOcr_min(1, fraction)) * 100) : 0;
     var div = function (props) {
         return { type: "Div", namespace: "dash_html_components", props: props };
     };
@@ -1269,7 +1353,7 @@ var _bondOcr_CROP_H = 280;
 function _bondOcr_cropCard(im, rect) {
     var canvas = document.createElement("canvas");
     canvas.height = _bondOcr_CROP_H;
-    canvas.width = Math.round(_bondOcr_CROP_H * rect.width / rect.height);
+    canvas.width = _bondOcr_round(_bondOcr_CROP_H * rect.width / rect.height);
     canvas.getContext("2d").drawImage(im, rect.left, rect.top, rect.width, rect.height,
         0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/jpeg", 0.85);
@@ -1314,16 +1398,19 @@ function _bondOcr_loadRefs(refs) {
                 .then(function (im) {
                     return { id: r[0], label: r[1], feature: _bondOcr_iconFeature(_bondOcr_imageData(im)) };
                 }, function () { return null; });
-        })).then(function (icons) {
+        })).then(async function (icons) {
             var parenH = _bondOcr_renderText("（").box;
             parenH = parenH.y1 - parenH.y0 + 1;
-            var names = refs.map(function (r, i) {
-                var rendered = _bondOcr_renderText(r[1]);
-                if (!rendered.box) return null;
+            var names = [];
+            for (var i = 0; i < refs.length; i++) {
+                // 全衣装を描くと 100 ms を超えるので、途中でブラウザへ処理を返す
+                if (i % 20 === 19) await _bondOcr_yield();
+                var rendered = _bondOcr_renderText(refs[i][1]);
+                if (!rendered.box) continue;
                 rendered.parenH = parenH;
-                return { id: r[0], label: r[1], hasIcon: !!icons[i], rendered: rendered };
-            });
-            return { icons: icons.filter(Boolean), names: names.filter(Boolean) };
+                names.push({ id: refs[i][0], label: refs[i][1], hasIcon: !!icons[i], rendered: rendered });
+            }
+            return { icons: icons.filter(Boolean), names: names };
         });
     }
     return _bondOcr_refsPromise;
@@ -1360,7 +1447,7 @@ function _bondOcr_once(target, event, ms) {
 
 /** 動画を時刻 t (秒) のコマへ移す。 */
 async function _bondOcr_seek(v, t) {
-    if (Math.abs(v.currentTime - t) < 1e-6) return;
+    if (_bondOcr_abs(v.currentTime - t) < 1e-6) return;
     var seeked = _bondOcr_once(v, "seeked", _bondOcr_VIDEO_TIMEOUT);
     v.currentTime = t;
     await seeked;
@@ -1407,17 +1494,17 @@ async function _bondOcr_videoDuration(src) {
  */
 async function _bondOcr_readVideo(src, refData, onProgress) {
     var v = await _bondOcr_openVideo(src);
-    var scale = Math.min(1, _bondOcr_VIDEO_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+    var scale = _bondOcr_min(1, _bondOcr_VIDEO_MAX_SIDE / _bondOcr_max(v.videoWidth, v.videoHeight));
     var canvas = document.createElement("canvas");
-    canvas.width = Math.round(v.videoWidth * scale);
-    canvas.height = Math.round(v.videoHeight * scale);
+    canvas.width = _bondOcr_round(v.videoWidth * scale);
+    canvas.height = _bondOcr_round(v.videoHeight * scale);
     var ctx = canvas.getContext("2d", { willReadFrequently: true });
-    var crops = {};
+    var crops = {}, cache = {};
     var readAt = async function (t) {
         await _bondOcr_seek(v, t);
         ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-        var res = _bondOcr_readImage(ctx.getImageData(0, 0, canvas.width, canvas.height),
-            refData.icons, refData.names);
+        var res = await _bondOcr_readImageAsync(ctx.getImageData(0, 0, canvas.width, canvas.height),
+            refData.icons, refData.names, cache);
         res.cards.forEach(function (c) {
             var key = _bondOcr_videoKey(c);
             var score = c.named || c.name ? c.rect.top : -c.rect.top;
@@ -1449,7 +1536,7 @@ function _bondOcr_progressReporter(jobs, show) {
         var now = Date.now(), info = _bondOcr_progressInfo(jobs, reads, now - start);
         if (info.seconds !== null && isFinite(info.seconds)) {
             eta = eta === null ? info.seconds
-                : 0.7 * Math.max(0, eta - (now - last) / 1000) + 0.3 * info.seconds;
+                : 0.7 * _bondOcr_max(0, eta - (now - last) / 1000) + 0.3 * info.seconds;
         }
         last = now;
         show(text + "（" + _bondOcr_formatEta(eta) + "）", info.fraction);
@@ -1498,7 +1585,7 @@ window.dash_clientside.bond_ocr = {
             cards: [], images: 0, failed: 0, partial: 0,
             videos: 0, video_unsupported: 0, video_failed: 0, gaps: 0,
         };
-        var crops = {}, urls = [];
+        var crops = {}, urls = [], cache = {};
         var addCrop = function (c, src) {
             var cc = crops[c.costume_id] = crops[c.costume_id] || { ok: [], mismatch: [] };
             cc[c.name ? "mismatch" : "ok"].push(src);
@@ -1550,7 +1637,8 @@ window.dash_clientside.bond_ocr = {
                 iImage++;
                 try {
                     var im = await _bondOcr_loadImage(job.src);
-                    var res = _bondOcr_readImage(_bondOcr_imageData(im), refData.icons, refData.names);
+                    var res = await _bondOcr_readImageAsync(_bondOcr_imageData(im),
+                        refData.icons, refData.names, cache);
                     if (!res.cards.length) result.failed++;
                     result.partial += res.partial;
                     res.cards.forEach(function (c) {
@@ -1603,7 +1691,9 @@ if (typeof module !== "undefined") {
         matchArt: _bondOcr_matchArt,
         artRect: _bondOcr_artRect,
         readName: _bondOcr_readName,
+        nameDistance: _bondOcr_nameDistance,
         nameDistances: _bondOcr_nameDistances,
+        distance: _bondOcr_distance,
         decide: _bondOcr_decide,
         scanVideo: _bondOcr_scanVideo,
         mergeVideo: _bondOcr_mergeVideo,

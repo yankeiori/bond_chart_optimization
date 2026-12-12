@@ -1,7 +1,7 @@
 """絆ランク管理のデータ操作のテスト。"""
 
 import pytest
-from dash import html
+from dash import html, no_update
 from dash.exceptions import PreventUpdate
 
 from app.backend.bond_exp import BOND_EXP_PER_LEVEL
@@ -14,6 +14,7 @@ from app.backend.bond_ranks import (
     ranks_for_costumes,
     save_bond_ranks,
 )
+from app.frontend import callbacks
 from app.frontend.callbacks import (
     _bm_ocr_apply,
     _bm_ocr_preview,
@@ -24,6 +25,7 @@ from app.frontend.callbacks import (
     _co_costume_ids,
     _overlay_bond_ranks,
     _save_inputs_to_bond_ranks,
+    bm_ocr_apply,
 )
 from tests.test_layout import _find_by_class
 
@@ -455,6 +457,63 @@ class TestBmOcrApply:
         # 0 は未設定（空欄）に、範囲外・空欄は変えない
         assert ranks == [None, 20, 10]
         assert n == 1
+
+    OPTIONS = [
+        {"value": 1, "label": "ホシノ"},
+        {"value": 2, "label": "ノア"},
+        {"value": 3, "label": "ユウカ"},
+    ]
+    RANK_IDS = [{"type": "bm-rank", "costume": c} for c in (1, 2, 3)]
+
+    def test_callback_redraws_rows_and_saves(self, monkeypatch):
+        # 一覧の入力欄は書き換えず（ALL の Output にすると固まる）、行を描き直して保存する
+        monkeypatch.setattr(callbacks, "get_costume_options", lambda: self.OPTIONS)
+        rows, saved, count, status, preview = bm_ocr_apply(
+            1,
+            [30, 0],
+            [{"costume": 1}, {"costume": 2}],
+            [None, 5, 150],  # 3 は入力欄が範囲外のまま（保存済みの 7 のまま）
+            self.RANK_IDS,
+            _data({"costume_id": 2, "rank": 5}, {"costume_id": 3, "rank": 7}),
+        )
+        assert {e["costume_id"]: e["rank"] for e in saved["costumes"]} == {1: 30, 3: 7}
+        assert [r.children[1].value for r in rows] == [30, None, 7]
+        assert [r.children[1].id for r in rows] == self.RANK_IDS
+        assert count == "設定済み 2 / 3 衣装・合計絆ランク 37"
+        assert "2 衣装の絆ランクを反映しました" in status.children
+        assert preview == []
+
+    def test_callback_nothing_to_apply(self, monkeypatch):
+        monkeypatch.setattr(callbacks, "get_costume_options", lambda: self.OPTIONS)
+        rows, saved, count, status, preview = bm_ocr_apply(
+            1, [None], [{"costume": 1}], [None, 5, 7], self.RANK_IDS, None
+        )
+        assert rows is no_update and saved is no_update and count is no_update
+        assert preview is no_update
+        assert "反映できる衣装がありません" in status.children
+
+    def test_callback_needs_click_and_rows(self):
+        with pytest.raises(PreventUpdate):
+            bm_ocr_apply(0, [30], [{"costume": 1}], [None], self.RANK_IDS[:1], None)
+        with pytest.raises(PreventUpdate):
+            bm_ocr_apply(1, [30], [{"costume": 1}], [], [], None)
+
+
+def test_no_callback_writes_every_rank_input():
+    """一覧の絆ランク欄を ALL の Output にするコールバックを作らない。
+
+    入力欄の値を Input にする ALL のコールバック（並び替え・赤枠）と MATCH のコールバック
+    （0 を空欄に戻す）があるので、全部を書き換えると Dash の処理が衣装数の 2 乗に膨らみ、
+    衣装が 300 近いとページが数十秒固まる（確認表を出しただけでも数秒固まっていた）。
+    """
+    import main  # noqa: F401 - main.py のクライアントサイドのコールバックの登録
+    from app import app
+
+    deps = app.server.test_client().get("/_dash-dependencies").get_json()
+    rank_all = '{"costume":["ALL"],"type":"bm-rank"}.value'
+    for dep in deps:
+        outputs = [o.split("@")[0] for o in dep["output"].strip(".").split("...")]
+        assert rank_all not in outputs, dep["output"]
 
 
 class TestBondRankStats:
