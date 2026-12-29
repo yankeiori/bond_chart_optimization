@@ -211,6 +211,16 @@ def _rebuild_preset(
                 "(SELECT 1 FROM student_priority WHERE student_name = %s)",
                 (new_student, old_student, new_student),
             )
+            # 生徒の学校も移行する（テーブルはアプリの起動時に作られる）
+            cur.execute("SELECT to_regclass('student_school')")
+            if cur.fetchone()[0]:
+                cur.execute(
+                    "UPDATE student_school SET student_name = %s "
+                    "WHERE student_name = %s "
+                    "AND NOT EXISTS "
+                    "(SELECT 1 FROM student_school WHERE student_name = %s)",
+                    (new_student, old_student, new_student),
+                )
         # 5. 承認状態を引き継ぐ。既存登録があれば保持し、未登録
         #    （新規追加・マイグレ漏れ）は承認済み扱い。
         cur.execute(

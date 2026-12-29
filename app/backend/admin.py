@@ -2,7 +2,7 @@
 
 Flask の route として登録される。管理者の Google アカウント
 （環境変数 ADMIN_GOOGLE_SUB）でログインしたときだけ使えるWebページで
-新スキーマ (costume / bond_bonus / student_priority) を編集する。
+新スキーマ (costume / bond_bonus / student_priority / school) を編集する。
 """
 
 import json
@@ -39,6 +39,7 @@ from app.backend.user_presets import (
     admin_add_costume_furniture,
     admin_delete_preset,
     admin_delete_priority,
+    admin_delete_school,
     admin_get_costume,
     admin_load_costume_furniture,
     admin_load_costumes,
@@ -46,11 +47,14 @@ from app.backend.user_presets import (
     admin_load_present,
     admin_load_presets,
     admin_load_priorities,
+    admin_load_schools,
     admin_rebuild_preset,
     admin_register_costume,
     admin_remove_costume_furniture,
     admin_save_present,
+    admin_save_school,
     admin_set_preset_approved,
+    admin_set_student_school,
     admin_upsert_priority,
     gift_image_src,
     load_gifts,
@@ -282,7 +286,7 @@ _STYLE = """
   .furniture-partners { color: #666; font-size: 0.8rem; }
   .field-row { display: flex; flex-wrap: wrap; gap: 8px 20px; }
   .field-row label { margin: 0; font-weight: bold; font-size: 0.85rem; }
-  .field-row input { display: block; margin-top: 4px; width: 200px; }
+  .field-row input, .field-row select { display: block; margin-top: 4px; width: 200px; }
   .error-text { color: #c0392b; font-weight: bold; }
   .bonus-table { width: auto; }
   .bonus-table td, .bonus-table th { padding: 4px 6px; }
@@ -367,7 +371,7 @@ _STYLE = """
 _NAV = [
     ("dashboard", "/admin", "ダッシュボード"),
     ("add", "/admin/add", "衣装を追加"),
-    ("presets", "/admin/presets", "プリセット・表示優先度"),
+    ("presets", "/admin/presets", "プリセット・表示優先度・学校"),
     ("presents", "/admin/presents", "好み・モーション家具"),
 ]
 
@@ -450,9 +454,92 @@ def _costume_row(prefix: str, idx: int, costume: dict | None = None) -> str:
     return f'<div class="costume-row">{inp}</div>'
 
 
+def _school_select(schools: list[dict], selected: str = "", attrs: str = "") -> str:
+    """学校の選択欄（name="school"）。"""
+    opts = '<option value="">選択してください</option>' + "".join(
+        f'<option value="{escape(s["name"])}"'
+        f"{' selected' if s['name'] == selected else ''}>{escape(s['name'])}</option>"
+        for s in schools
+    )
+    return f'<select name="school" {attrs}>{opts}</select>'
+
+
+def _school_section(schools: list[dict], students: list[str]) -> str:
+    """学校の並び順と、生徒の学校の編集欄。students は登録済みの全生徒名。"""
+    rows = ""
+    for s in schools:
+        name = escape(s["name"])
+        # 生徒がいる学校は消せない（生徒の学校を先に移す）
+        delete = (
+            ""
+            if s["students"]
+            else f"""<form method="post" action="/admin/presets/school_delete"
+              onsubmit="return confirm('この学校を削除しますか？')">
+              <input type="hidden" name="name" value="{name}">
+              <button type="submit" class="btn-delete">削除</button>
+            </form>"""
+        )
+        rows += f"""<tr>
+          <td>
+            <form method="post" action="/admin/presets/school_save" class="pri-row">
+              <input type="hidden" name="old_name" value="{name}">
+              <input type="text" name="name" value="{name}" required
+                     style="width:160px">
+              <input type="number" name="sort_order" value="{s["sort_order"]}"
+                     required style="width:80px">
+              <button type="submit" class="btn-save">保存</button>
+            </form>
+          </td>
+          <td>{escape("、".join(s["students"]))}</td>
+          <td>{delete}</td>
+        </tr>"""
+    if not rows:
+        rows = '<tr><td colspan="3" class="empty">学校の登録なし</td></tr>'
+    registered = {n for s in schools for n in s["students"]}
+    missing = [n for n in students if n not in registered]
+    missing_html = (
+        '<div class="msg msg-err">学校が未登録の生徒: '
+        f"{escape('、'.join(missing))}</div>"
+        if missing
+        else ""
+    )
+    student_opts = "".join(f'<option value="{escape(n)}">' for n in students)
+    return f"""
+    <h2 id="school">学校 (school / student_school)</h2>
+    <div class="summary">絆ランク管理の並び替え（絆ランク → 学校 → 名前）に使う。
+      数値が小さいほど先。学校が未登録の生徒は最後に並ぶ。</div>
+    {missing_html}
+    <div class="add-form">
+      <form method="post" action="/admin/presets/student_school_save" class="pri-row">
+        <input type="text" name="student_name" placeholder="生徒名" required
+               list="school-students" style="width:160px">
+        <datalist id="school-students">{student_opts}</datalist>
+        {_school_select(schools, attrs="required")}
+        <button type="submit" class="btn-add">生徒の学校を登録/変更</button>
+      </form>
+    </div>
+    <table>
+      <thead><tr><th>学校名 / 並び順</th><th>生徒</th>
+        <th style="width:90px">操作</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+    <div class="add-form">
+      <form method="post" action="/admin/presets/school_save" class="pri-row">
+        <input type="text" name="name" placeholder="学校名" required
+               style="width:160px">
+        <input type="number" name="sort_order" placeholder="並び順" required
+               style="width:80px">
+        <button type="submit" class="btn-add">学校を追加</button>
+      </form>
+    </div>"""
+
+
 def _render_admin_page(message: str = "", msg_type: str = "ok") -> str:
     presets = admin_load_presets()
     priorities = admin_load_priorities()
+    school_section = _school_section(
+        admin_load_schools(), list(dict.fromkeys(p["student_name"] for p in presets))
+    )
 
     # --- 表示優先度 ---
     pri_rows = ""
@@ -614,6 +701,7 @@ def _render_admin_page(message: str = "", msg_type: str = "ok") -> str:
         '<nav class="subnav">'
         '<a href="#presets">プリセット一覧</a>'
         '<a href="#priority">表示優先度</a>'
+        '<a href="#school">学校</a>'
         "</nav>"
     )
     body = f"""{subnav}
@@ -621,6 +709,7 @@ def _render_admin_page(message: str = "", msg_type: str = "ok") -> str:
     <h2 id="presets">プリセット (costume + bond_bonus) — 全 {len(presets)} 件</h2>
     {preset_rows}
     {priority_section}
+    {school_section}
     {script}
     {_TABLE_SCRIPT}"""
     return _page(
@@ -784,6 +873,51 @@ def admin_priority_delete():
     except Exception as e:
         return _redirect_msg(f"エラー: {e}", "err")
     return _redirect_msg(f"優先度を削除しました（{s}）")
+
+
+@server.route("/admin/presets/school_save", methods=["POST"])
+@_require_login
+def admin_school_save():
+    f = request.form
+    name = f.get("name", "").strip()
+    if not name:
+        return _redirect_msg("学校名を入力してください", "err")
+    try:
+        sort_order = int(f.get("sort_order", "").strip())
+    except ValueError:
+        return _redirect_msg("学校の並び順は整数で入力してください", "err")
+    try:
+        admin_save_school(name, sort_order, f.get("old_name") or None)
+    except Exception as e:
+        return _redirect_msg(f"エラー: {e}", "err")
+    return _redirect_msg(f"学校を保存しました（{name} = {sort_order}）")
+
+
+@server.route("/admin/presets/school_delete", methods=["POST"])
+@_require_login
+def admin_school_delete():
+    name = request.form.get("name", "")
+    if not name:
+        return _redirect_msg("学校名が指定されていません", "err")
+    try:
+        admin_delete_school(name)
+    except Exception as e:
+        return _redirect_msg(f"エラー: {e}", "err")
+    return _redirect_msg(f"学校を削除しました（{name}）")
+
+
+@server.route("/admin/presets/student_school_save", methods=["POST"])
+@_require_login
+def admin_student_school_save():
+    student = request.form.get("student_name", "").strip()
+    school = request.form.get("school", "")
+    if not student or not school:
+        return _redirect_msg("生徒名と学校を入力してください", "err")
+    try:
+        admin_set_student_school(student, school)
+    except Exception as e:
+        return _redirect_msg(f"エラー: {e}", "err")
+    return _redirect_msg(f"生徒の学校を保存しました（{student} = {school}）")
 
 
 # ======================================================================
@@ -1189,6 +1323,7 @@ def _parse_add_form(form) -> dict:
         "present": _parse_present(form),
         "furniture": furniture,
         "priority": priority,
+        "school": form.get("school", "").strip() or None,
     }
 
 
@@ -1259,6 +1394,7 @@ def _render_add_page(
         costumes = admin_load_costumes()
         presets = admin_load_presets()
         priorities = admin_load_priorities()
+        schools = admin_load_schools()
         catalog = admin_load_furniture_catalog()
     except Exception as e:
         return _page("add", "", f"データの取得に失敗しました: {e}", "err")
@@ -1275,6 +1411,10 @@ def _render_add_page(
         )["statuses"]
         if p["status_name"] not in statuses:
             statuses.append(p["status_name"])
+    for s in schools:
+        for n in s["students"]:
+            if n in students:
+                students[n]["school"] = s["name"]
     max_priority = max((p["priority"] for p in priorities), default=0)
 
     done_html = ""
@@ -1307,6 +1447,9 @@ def _render_add_page(
             <input type="text" name="costume_name" id="add-costume" required
                    value="{escape(form.get("costume_name", ""))}"
                    placeholder="通常・水着 など">
+          </label>
+          <label id="school-field">学校
+            {_school_select(schools, form.get("school", ""), 'id="add-school"')}
           </label>
           <label id="priority-field">表示優先度（任意）
             <input type="number" name="priority" style="width:110px"
@@ -1358,14 +1501,21 @@ def _render_add_page(
       var box = document.getElementById('student-status');
       var exists = !!(info && costume && info.costumes.indexOf(costume) >= 0);
       document.getElementById('priority-field').style.display = info ? 'none' : '';
+      // 学校は、登録済みの生徒なら既存の登録を使うので隠す（未登録なら必須）
+      var school = info && info.school;
+      var schoolInput = document.getElementById('add-school');
+      document.getElementById('school-field').style.display = school ? 'none' : '';
+      schoolInput.required = !school && schoolInput.options.length > 1;
       if (!name) {{
         box.innerHTML = '';
       }} else if (!info) {{
-        box.innerHTML = '<b>新しい生徒</b>として登録します。表示優先度を入れると'
+        box.innerHTML = '<b>新しい生徒</b>として登録します。学校が一覧に無いときは、先に'
+          + '<a href="/admin/presets#school">学校のページ</a>で追加してください。表示優先度を入れると'
           + '一覧での並び位置を指定できます（空欄なら末尾）。';
       }} else {{
         box.innerHTML = '登録済みの生徒です。登録済みの衣装: '
-          + esc(info.costumes.join('、'));
+          + esc(info.costumes.join('、'))
+          + (school ? '（学校: ' + esc(school) + '）' : '');
         // 既存の生徒は、上がるステータスを既存の衣装に合わせる（生徒を選んだときだけ）
         if (lastAutoStudent !== name && info.statuses.length === 2) {{
           document.querySelector('[name=status_0]').value = info.statuses[0];

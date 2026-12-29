@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from app.backend.icons import icon_src
+from app.backend.schools import STUDENTS_BY_SCHOOL
 
 _logger = logging.getLogger(__name__)
 
@@ -157,12 +158,61 @@ def _ensure_furniture_tables() -> None:
             _logger.exception("furniture table creation skipped")
 
 
+# 学校の並び順の間隔。間に新しい学校を入れられるように空けておく
+_SCHOOL_ORDER_STEP = 10
+
+
+def _ensure_school_tables() -> None:
+    """学校 (school) と生徒の学校 (student_school) のテーブルを用意する。
+
+    school が空のときだけ初期データ (schools.py) を入れる。管理画面での変更は
+    上書きしない。複数プロセスの同時起動に備え、作成から投入までをロックする。
+    """
+    conn = _get_conn()
+    conn.autocommit = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('school'))")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS school (
+                    name       TEXT PRIMARY KEY,
+                    sort_order INTEGER NOT NULL
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS student_school (
+                    student_name TEXT PRIMARY KEY,
+                    school_name  TEXT NOT NULL
+                        REFERENCES school(name) ON UPDATE CASCADE
+                )
+            """)
+            cur.execute("SELECT EXISTS (SELECT 1 FROM school)")
+            if not cur.fetchone()[0]:
+                for i, (school, students) in enumerate(STUDENTS_BY_SCHOOL.items(), 1):
+                    cur.execute(
+                        "INSERT INTO school (name, sort_order) VALUES (%s, %s)",
+                        (school, i * _SCHOOL_ORDER_STEP),
+                    )
+                    cur.execute(
+                        "INSERT INTO student_school (student_name, school_name) "
+                        "SELECT unnest(%s::text[]), %s",
+                        (list(students), school),
+                    )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        _logger.exception("school table creation skipped")
+    finally:
+        conn.autocommit = True
+
+
 if _DATABASE_URL:
     try:
         _ensure_table()
         _ensure_preset_approval()
         _ensure_present_table()
         _ensure_furniture_tables()
+        _ensure_school_tables()
         _logger.info("PostgreSQL backend initialized")
     except Exception:
         _logger.exception("Failed to initialize user_presets table")
@@ -436,6 +486,27 @@ def get_costume_options() -> list[dict]:
     return _cached_options("costumes", _load_costume_options)
 
 
+def _load_school_orders() -> dict[str, int]:
+    try:
+        conn = _get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT ss.student_name, s.sort_order FROM student_school ss "
+                "JOIN school s ON s.name = ss.school_name"
+            )
+            return dict(cur.fetchall())
+    except Exception:
+        _logger.exception("DB read error (school)")
+        return {}
+
+
+def get_school_orders() -> dict[str, int]:
+    """生徒名 -> 学校の並び順（短時間キャッシュ）。学校が未登録の生徒は含まない。"""
+    if not _DATABASE_URL:
+        return {}
+    return _cached_options("school_orders", _load_school_orders)
+
+
 def get_costume_label(costume_id) -> str | None:
     """costume.id から 生徒（衣装） の表示名を返す。見つからなければ None。"""
     if not _DATABASE_URL or costume_id is None:
@@ -613,6 +684,61 @@ def admin_load_priorities() -> list[dict]:
         return [{"student_name": r[0], "priority": r[1]} for r in cur.fetchall()]
 
 
+def admin_load_schools() -> list[dict]:
+    """学校を並び順に返す。[{name, sort_order, students}, ...]"""
+    conn = _get_conn()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT s.name, s.sort_order, "
+            "COALESCE(array_agg(ss.student_name ORDER BY ss.student_name) "
+            "FILTER (WHERE ss.student_name IS NOT NULL), '{}') "
+            "FROM school s LEFT JOIN student_school ss ON ss.school_name = s.name "
+            "GROUP BY s.name, s.sort_order ORDER BY s.sort_order, s.name"
+        )
+        return [
+            {"name": r[0], "sort_order": r[1], "students": list(r[2])}
+            for r in cur.fetchall()
+        ]
+
+
+def admin_save_school(name: str, sort_order: int, old_name: str | None = None) -> None:
+    """学校を追加・更新する。old_name があればその学校を改名・更新する。"""
+    conn = _get_conn()
+    with conn.cursor() as cur:
+        if old_name:
+            cur.execute(
+                "UPDATE school SET name = %s, sort_order = %s WHERE name = %s",
+                (name, sort_order, old_name),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO school (name, sort_order) VALUES (%s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET sort_order = EXCLUDED.sort_order",
+                (name, sort_order),
+            )
+    _invalidate_options_cache()
+
+
+def admin_delete_school(name: str) -> None:
+    """学校を削除する。生徒が登録されている学校は外部キー制約でエラーになる。"""
+    conn = _get_conn()
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM school WHERE name = %s", (name,))
+    _invalidate_options_cache()
+
+
+def admin_set_student_school(student: str, school: str) -> None:
+    conn = _get_conn()
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO student_school (student_name, school_name) VALUES (%s, %s) "
+            "ON CONFLICT (student_name) "
+            "DO UPDATE SET school_name = EXCLUDED.school_name",
+            (student, school),
+        )
+    _invalidate_options_cache()
+
+
 def admin_rebuild_preset(
     old_student: str,
     old_status: str,
@@ -687,6 +813,13 @@ def admin_rebuild_preset(
                     "(SELECT 1 FROM student_priority WHERE student_name = %s)",
                     (new_student, old_student, new_student),
                 )
+                cur.execute(
+                    "UPDATE student_school SET student_name = %s "
+                    "WHERE student_name = %s "
+                    "AND NOT EXISTS "
+                    "(SELECT 1 FROM student_school WHERE student_name = %s)",
+                    (new_student, old_student, new_student),
+                )
             # 承認状態を引き継ぐ。既存登録があればその値を保持し
             # (管理者の編集・保存では承認状態を変えない)、
             # 未登録(=管理者の新規追加・既存マイグレ漏れ)は承認済み扱い。
@@ -731,14 +864,15 @@ def admin_register_costume(
     present: dict[str, str],
     furniture: list[tuple[str, int | None]],
     priority: int | None = None,
+    school: str | None = None,
 ) -> int:
     """新しい衣装（新しい生徒も可）を、絆ボーナス・好み・モーション家具と
     まとめて1つのトランザクションで登録する。Returns costume_id。
 
     既存の (生徒名, 衣装名) は上書きせず CostumeExistsError にする（編集は
     各管理ページで行う）。衣装はその生徒の末尾に並べ、プリセットの承認状態は
-    既存登録があれば保持し、未登録なら承認済みで作成する。priority は
-    その生徒の表示優先度がまだ無いときだけ登録する。
+    既存登録があれば保持し、未登録なら承認済みで作成する。priority と
+    school（学校名）は、その生徒の登録がまだ無いときだけ登録する。
     furniture は [(家具名, 家具ID または None), ...]（admin_add_costume_furniture
     と同じ扱い）。
     """
@@ -781,6 +915,12 @@ def admin_register_costume(
                     "INSERT INTO student_priority (student_name, priority) "
                     "VALUES (%s, %s) ON CONFLICT (student_name) DO NOTHING",
                     (student_name, priority),
+                )
+            if school:
+                cur.execute(
+                    "INSERT INTO student_school (student_name, school_name) "
+                    "VALUES (%s, %s) ON CONFLICT (student_name) DO NOTHING",
+                    (student_name, school),
                 )
         conn.commit()
         _invalidate_options_cache()

@@ -213,10 +213,10 @@ window.dash_clientside.bond_image = {
     /**
      * 絆ランク管理の保存データ（bond-ranks）を画像にしてモーダルに表示する。
      * refs は bm-ocr-refs（[[衣装ID, 表示名, 生徒画像の URL（無ければ null）], ...]、
-     * 衣装の表示順）。Returns [画像の URL（bm-image の src）,
+     * 衣装の表示順）。sortKeys は bm-sort-keys（bond_sort.js）。Returns [画像の URL（bm-image の src）,
      * モーダルの style（bm-image-modal）, 結果のメッセージ（bm-image-feedback）]。
      */
-    save: async function (nClicks, bondRanks, refs) {
+    save: async function (nClicks, bondRanks, refs, sortKeys) {
         var no = window.dash_clientside.no_update;
         if (!nClicks) return [no, no, no];
         var rankByCostume = {};
@@ -226,15 +226,16 @@ window.dash_clientside.bond_image = {
             }
         });
         var entries = [];
-        (refs || []).forEach(function (r, order) {
+        (refs || []).forEach(function (r) {
             var rank = rankByCostume[r[0]];
             if (rank !== undefined) {
-                entries.push({ label: r[1], rank: rank, src: r[2], order: order });
+                entries.push({ id: r[0], label: r[1], rank: rank, src: r[2] });
             }
         });
         if (!entries.length) return [no, no, "絆ランクを設定した衣装がありません。"];
-        // 絆ランクの高い順（同じなら一覧の表示順）
-        entries.sort(function (a, b) { return b.rank - a.rank || a.order - b.order; });
+        // 一覧の「絆ランク」の降順と同じ並び
+        var compare = window.dash_clientside.bond_sort.comparator("rank", "desc", rankByCostume, sortKeys);
+        entries.sort(function (a, b) { return compare(a.id, b.id); });
         await Promise.all(entries.map(function (e) {
             return (e.src ? _bondImage_loadIcon(e.src) : Promise.resolve(null))
                 .then(function (im) { e.icon = im; });
