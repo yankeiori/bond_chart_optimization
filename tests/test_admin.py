@@ -298,6 +298,12 @@ _GIFTS = [
 ]
 
 
+_SCHOOLS = [
+    {"name": "ゲヘナ", "sort_order": 40, "students": ["アル"]},
+    {"name": "新設校", "sort_order": 125, "students": []},
+]
+
+
 def _add_form(**extra):
     form = {
         "student_name": " アル ",
@@ -330,6 +336,10 @@ class TestParseAddForm:
         assert data["present"] == {"gift-a": "superFavorite"}
         assert data["furniture"] == [("ソファ", None), ("棚", 12)]
         assert data["priority"] is None
+        assert data["school"] is None
+
+    def test_school(self):
+        assert admin._parse_add_form(_add_form(school="ゲヘナ"))["school"] == "ゲヘナ"
 
     @pytest.mark.parametrize(
         "extra, message",
@@ -356,6 +366,7 @@ class TestAddPage:
         monkeypatch.setattr(admin, "admin_load_costumes", lambda: _COSTUMES)
         monkeypatch.setattr(admin, "admin_load_presets", lambda: [])
         monkeypatch.setattr(admin, "admin_load_priorities", lambda: [])
+        monkeypatch.setattr(admin, "admin_load_schools", lambda: _SCHOOLS)
         monkeypatch.setattr(admin, "admin_load_furniture_catalog", lambda: [])
         return client
 
@@ -364,6 +375,7 @@ class TestAddPage:
         assert 'class="active">衣装を追加' in page
         assert 'name="g_gift-a"' in page
         assert "schaledb" not in page.lower()
+        assert '<option value="新設校">' in page
 
     def test_registers_and_redirects(self, add_client, monkeypatch):
         calls = []
@@ -385,7 +397,7 @@ class TestAddPage:
         monkeypatch.setattr(admin, "admin_register_costume", exists)
         res = add_client.post(
             "/admin/add",
-            data=_add_form(furn_name_0="特製ソファ"),
+            data=_add_form(furn_name_0="特製ソファ", school="新設校"),
             headers={"Origin": "http://localhost"},
         )
         page = res.get_data(as_text=True)
@@ -393,10 +405,56 @@ class TestAddPage:
         assert "既に登録されています" in page
         assert 'value="特製ソファ"' in page  # 入力した値は消さない
         assert 'value="superFavorite" checked' in page
+        assert '<option value="新設校" selected>' in page
 
     def test_post_requires_same_origin(self, add_client, monkeypatch):
         monkeypatch.setattr(admin, "admin_register_costume", lambda **kw: 1)
         assert add_client.post("/admin/add", data=_add_form()).status_code == 403
+
+
+class TestSchools:
+    @pytest.fixture
+    def saved(self, client, monkeypatch):
+        _login_as(monkeypatch, _ADMIN)
+        calls = []
+        for name in (
+            "admin_save_school",
+            "admin_delete_school",
+            "admin_set_student_school",
+        ):
+            monkeypatch.setattr(
+                admin, name, lambda *a, _name=name: calls.append((_name, *a))
+            )
+        return calls
+
+    def _post(self, client, path, **data):
+        return client.post(
+            f"/admin/presets/{path}", data=data, headers={"Origin": "http://localhost"}
+        )
+
+    def test_section(self):
+        html = admin._school_section(_SCHOOLS, ["アル", "新しい生徒"])
+        assert "学校が未登録の生徒: 新しい生徒" in html
+        # 生徒がいる学校には削除ボタンを出さない
+        assert html.count("school_delete") == 1
+
+    def test_save(self, client, saved):
+        self._post(client, "school_save", name="新設校", sort_order="125")
+        self._post(client, "school_save", name="B", old_name="A", sort_order="5")
+        self._post(client, "student_school_save", student_name="アル", school="ゲヘナ")
+        self._post(client, "school_delete", name="B")
+        assert saved == [
+            ("admin_save_school", "新設校", 125, None),
+            ("admin_save_school", "B", 5, "A"),
+            ("admin_set_student_school", "アル", "ゲヘナ"),
+            ("admin_delete_school", "B"),
+        ]
+
+    def test_invalid_input_is_not_saved(self, client, saved):
+        self._post(client, "school_save", name="新設校", sort_order="x")
+        self._post(client, "school_save", name="", sort_order="1")
+        self._post(client, "student_school_save", student_name="アル", school="")
+        assert saved == []
 
 
 # ----------------------------------------------------------------------
@@ -417,6 +475,7 @@ class TestGiftOcr:
         monkeypatch.setattr(admin, "admin_load_costumes", lambda: _COSTUMES)
         monkeypatch.setattr(admin, "admin_load_presets", lambda: [])
         monkeypatch.setattr(admin, "admin_load_priorities", lambda: [])
+        monkeypatch.setattr(admin, "admin_load_schools", lambda: _SCHOOLS)
         monkeypatch.setattr(admin, "admin_load_furniture_catalog", lambda: [])
         return client
 

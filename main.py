@@ -239,58 +239,30 @@ application.clientside_callback(
     State({"type": "bm-rank", "costume": ALL}, "value"),
 )
 
-# --- 絆ランク管理: 並び替え ---
+# --- 絆ランク管理: 並び替え（assets/bond_sort.js） ---
 # 行を作り直すと入力中のフォーカスが外れるため、グリッドの order で並べ替える。
-# 絆ランク順では未設定の衣装を昇順・降順どちらでも末尾に置く。同じ絆ランクや
-# 同じ生徒の衣装どうしは標準の並び（生徒の優先度順）のまま。50音順は ja ロケールの
-# 比較に任せる（漢字の名前はカタカナの後ろに並ぶ）。
 application.clientside_callback(
-    """
-    function(sort, dir, rankValues, names, rankIds, ids) {
-        const rankByCostume = {};
-        rankIds.forEach(function (id, i) {
-            const v = rankValues[i];
-            if (typeof v === 'number') rankByCostume[id.costume] = v;
-        });
-        const sign = dir === 'desc' ? -1 : 1;
-        const collator = new Intl.Collator('ja');
-        const compare = {
-            default: function (a, b) { return sign * (a - b); },
-            rank: function (a, b) {
-                const ra = rankByCostume[ids[a].costume];
-                const rb = rankByCostume[ids[b].costume];
-                const ua = ra === undefined, ub = rb === undefined;
-                if (ua !== ub) return ua ? 1 : -1;
-                return ua ? 0 : sign * (ra - rb);
-            },
-            kana: function (a, b) {
-                return sign * collator.compare(
-                    names[ids[a].costume] || '', names[ids[b].costume] || ''
-                );
-            },
-        }[sort];
-        const order = ids.map((id, i) => i).sort(function (a, b) {
-            return compare(a, b) || a - b;
-        });
-        const pos = [];
-        order.forEach(function (i, k) { pos[i] = k; });
-        return ids.map((id, i) => ({order: pos[i]}));
-    }
-    """,
+    ClientsideFunction("bond_sort", "styles"),
     Output({"type": "bm-row", "costume": ALL}, "style"),
     Input("bm-sort", "value"),
-    Input("bm-sort-dir", "value"),
+    Input("bm-sort-dir", "data"),
     Input({"type": "bm-rank", "costume": ALL}, "value"),
-    State("bm-student-names", "data"),
+    State("bm-sort-keys", "data"),
     State({"type": "bm-rank", "costume": ALL}, "id"),
     State({"type": "bm-row", "costume": ALL}, "id"),
 )
 
-# 並び替えの種類を変えたら、その種類でよく使う向きに合わせる（絆ランクは高い順から）
+# 昇順・降順はボタンを押すたびに入れ替える。並び替えの種類を変えたら、その種類で
+# よく使う向きに合わせる（絆ランクは高い順、名前は五十音順）
 application.clientside_callback(
-    "function(sort) { return sort === 'rank' ? 'desc' : 'asc'; }",
-    Output("bm-sort-dir", "value"),
+    ClientsideFunction("bond_sort", "direction"),
+    Output("bm-sort-dir", "data"),
+    Output("bm-sort-dir-btn", "data-dir"),
+    Output("bm-sort-dir-btn", "title"),
+    Output("bm-sort-dir-btn", "aria-label"),
+    Input("bm-sort-dir-btn", "n_clicks"),
     Input("bm-sort", "value"),
+    State("bm-sort-dir", "data"),
     prevent_initial_call=True,
 )
 
@@ -318,6 +290,7 @@ application.clientside_callback(
     Input("bm-save-image-btn", "n_clicks"),
     State("bond-ranks", "data"),
     State("bm-ocr-refs", "data"),
+    State("bm-sort-keys", "data"),
     prevent_initial_call=True,
 )
 application.clientside_callback(

@@ -467,6 +467,41 @@ details.panel[open] > summary {
     width: 100%;
     padding: 4px 0;
 }
+/* 昇順・降順の切り替え（ゲームの ≡↓ ボタン）。三本線と矢印は文字だと環境で
+   字形が変わるので CSS で描く */
+.bm-dir-btn {
+    gap: 5px;
+    height: 36px;
+    padding: 0 12px;
+}
+.bm-dir-lines {
+    width: 16px;
+    height: 13px;
+    background: linear-gradient(
+        currentColor 3px, transparent 3px 5px, currentColor 5px 8px,
+        transparent 8px 10px, currentColor 10px
+    );
+}
+.bm-dir-arrow {
+    position: relative;
+    width: 9px;
+    height: 15px;
+    background: linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat;
+}
+.bm-dir-arrow::after {
+    content: "";
+    position: absolute;
+    left: 1px;
+    bottom: 1px;
+    width: 5px;
+    height: 5px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+.bm-dir-btn[data-dir="asc"] .bm-dir-arrow {
+    transform: rotate(180deg);
+}
 
 /* number input のスピナーボタンを非表示 */
 input[type="number"]::-webkit-outer-spin-button,

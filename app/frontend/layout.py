@@ -24,6 +24,7 @@ from app.backend.user_presets import (
     _search_text,
     get_costume_options,
     get_gift_lover_counts,
+    get_school_orders,
     get_student_options,
     gift_image_src,
     load_gifts,
@@ -1535,9 +1536,19 @@ def bm_search_index(options: list[dict]) -> dict[str, str]:
     }
 
 
-def bm_student_names(options: list[dict]) -> dict[str, str]:
-    """衣装ID -> 生徒名（50音順の並び替えに使う）。"""
-    return {str(o["value"]): o["student"] for o in options}
+# 学校が未登録の生徒の並び順（全学校の後ろ）
+_NO_SCHOOL_ORDER = 1000000
+
+
+def bm_sort_keys(options: list[dict], school_orders: dict[str, int]) -> dict[str, list]:
+    """衣装ID -> [学校の並び順, 表示名]（並び替えに使う。assets/bond_sort.js）。"""
+    return {
+        str(o["value"]): [
+            school_orders.get(o["student"], _NO_SCHOOL_ORDER),
+            o["label"],
+        ]
+        for o in options
+    }
 
 
 def _google_login_button() -> html.A:
@@ -1754,26 +1765,28 @@ def create_bond_ranks_layout() -> html.Div:
                             dcc.Dropdown(
                                 id="bm-sort",
                                 options=[
-                                    {"label": "標準の並び", "value": "default"},
-                                    {"label": "絆ランク順", "value": "rank"},
-                                    {"label": "50音順", "value": "kana"},
+                                    {"label": "絆ランク", "value": "rank"},
+                                    {"label": "名前", "value": "name"},
                                 ],
-                                value="default",
+                                value="rank",
                                 clearable=False,
                                 searchable=False,
                                 style={"width": "140px", "fontSize": "0.85rem"},
                             ),
-                            dcc.Dropdown(
-                                id="bm-sort-dir",
-                                options=[
-                                    {"label": "昇順", "value": "asc"},
-                                    {"label": "降順", "value": "desc"},
+                            # 押すたびに昇順・降順が入れ替わる（ゲームの ≡↓ ボタンと
+                            # 同じ。見た目は data-dir で style.css が切り替える）
+                            html.Button(
+                                [
+                                    html.Span(className="bm-dir-lines"),
+                                    html.Span(className="bm-dir-arrow"),
                                 ],
-                                value="asc",
-                                clearable=False,
-                                searchable=False,
-                                style={"width": "90px", "fontSize": "0.85rem"},
+                                id="bm-sort-dir-btn",
+                                n_clicks=0,
+                                className="btn bm-dir-btn",
+                                title="降順（押すと昇順）",
+                                **{"data-dir": "desc", "aria-label": "降順"},
                             ),
+                            dcc.Store(id="bm-sort-dir", data="desc"),
                             html.Span(
                                 id="bm-count",
                                 style={"color": "#888", "fontSize": "0.8rem"},
@@ -1831,7 +1844,8 @@ def create_bond_ranks_layout() -> html.Div:
                 id="bm-search-index", data=bm_search_index(get_costume_options())
             ),
             dcc.Store(
-                id="bm-student-names", data=bm_student_names(get_costume_options())
+                id="bm-sort-keys",
+                data=bm_sort_keys(get_costume_options(), get_school_orders()),
             ),
             dcc.Interval(id="bm-init", max_intervals=1, interval=200),
             _bm_image_modal(),

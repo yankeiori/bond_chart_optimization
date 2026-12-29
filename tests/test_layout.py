@@ -11,7 +11,7 @@ import pytest
 from app.backend.presets import PRESETS
 from app.backend.student import BOND_RANGES
 from app.frontend.layout import (
-    bm_student_names,
+    bm_sort_keys,
     create_bond_ranks_layout,
     create_layout,
     create_required_exp_layout,
@@ -437,16 +437,22 @@ class TestBondRankSort:
     def test_sort_controls(self):
         layout = create_bond_ranks_layout()
         (sort,) = _find_by_id(layout, "bm-sort")
-        assert [o["value"] for o in sort.options] == ["default", "rank", "kana"]
+        assert [o["value"] for o in sort.options] == ["rank", "name"]
+        assert sort.value == "rank"
         (direction,) = _find_by_id(layout, "bm-sort-dir")
-        assert [o["value"] for o in direction.options] == ["asc", "desc"]
+        assert direction.data == "desc"
+        (button,) = _find_by_id(layout, "bm-sort-dir-btn")
+        assert getattr(button, "data-dir") == "desc"
 
-    def test_student_names(self):
+    def test_sort_keys(self):
         options = [
-            {"value": 1, "student": "ホシノ"},
-            {"value": 2, "student": "御坂美琴"},
+            {"value": 1, "student": "ワカモ", "label": "ワカモ（水着）"},
+            {"value": 2, "student": "新しい生徒", "label": "新しい生徒"},
         ]
-        assert bm_student_names(options) == {"1": "ホシノ", "2": "御坂美琴"}
+        assert bm_sort_keys(options, {"ワカモ": 10}) == {
+            "1": [10, "ワカモ（水着）"],
+            "2": [1000000, "新しい生徒"],
+        }
 
 
 class TestDefaultCostumeName:
